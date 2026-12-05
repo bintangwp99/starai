@@ -40,9 +40,9 @@ DAST dan Pentest mendukung: form login HTML (token CSRF diisi otomatis), login A
 
 Kredensial **hanya ada di memori selama scan**. Database hanya menyimpan deskripsinya (mis. "Login form sebagai 'tester'"), dan nilai rahasia disensor dari bukti dan log. Gunakan akun uji, bukan akun admin produksi.
 
-### Pilihan alat
+### Alat pemindai
 
-Setiap menu modul punya daftar **Alat pemindai** berupa checkbox. Alat yang belum terpasang tampil abu-abu, dan pilihan default sudah disesuaikan (Wapiti tidak dicentang karena lama). Alat yang dipakai dicatat di log scan.
+Semua alat yang terpasang di image dijalankan otomatis oleh modulnya (status tiap alat ada di menu **Sistem & AI**). Wapiti dilewati pada kedalaman *Cepat* karena lama.
 
 | Alat | Modul | Catatan |
 |---|---|---|
@@ -59,6 +59,15 @@ Setiap menu modul punya daftar **Alat pemindai** berupa checkbox. Alat yang belu
 | Dalfox | Pentest | XSS reflected/DOM terverifikasi |
 
 Nama berkas laporan mengikuti modul: `StarAI_DAST_namaproyek.pdf`, `StarAI_Pentest_namaproyek.pdf`, dan untuk laporan gabungan `StarAI_SAST-DAST-VA-Pentest_namaproyek.pdf`.
+
+## Proyek, pengguna, dan 2FA
+
+- **Proyek**: menu *Proyek* untuk mendaftarkan aplikasi (nama, deskripsi, PIC, URL aplikasi, host server, repo + cabang). Form setiap modul memilih proyek dari daftar dan targetnya terisi otomatis. Proyek dari scan lama didaftarkan otomatis. Menghapus proyek (khusus admin) ikut menghapus riwayat scan-nya.
+- **Akun saya**: ganti password (butuh password lama + kode Google Authenticator). Sesi di perangkat lain otomatis diakhiri.
+- **Pengguna** (khusus admin): tambah pengguna (penguji atau admin), reset password, reset 2FA, ubah peran, hapus. Minimal selalu ada satu admin.
+- **Google Authenticator (TOTP) wajib** untuk semua akun. Login pertama menampilkan QR untuk dipindai. Setelah itu setiap login meminta kode 6 digit. Kode yang sama tidak bisa dipakai dua kali, dan 5 kode salah mengulang login dari awal. Bisa memakai Google Authenticator, Microsoft Authenticator, atau Authy.
+- HP hilang: admin menekan *reset 2FA*, atau dari server: `sudo docker compose exec app python -m starai.admin reset-2fa <username>`.
+- Database lama: pengguna pertama otomatis menjadi admin. Admin tambahan: `python -m starai.admin jadikan-admin <username>`.
 
 ## Alur
 
@@ -93,7 +102,7 @@ starai/
 
 ## Batasan
 
-- Belum ada pembagian peran (semua user setara).
+- Peran hanya dua: admin dan penguji (belum ada pembatasan per proyek).
 - Logika bisnis kompleks (IDOR antar-akun, alur pembayaran) tetap butuh pentest manual.
 - Scan berjalan di thread di dalam container app. Untuk beban besar, gunakan antrean (Celery/RQ) dan worker terpisah.
 

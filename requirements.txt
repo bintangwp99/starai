@@ -6,3 +6,4 @@ fpdf2>=2.8.2
 pydantic>=2.6
 pymysql>=1.1
 paramiko>=3.4
+qrcode>=7.4

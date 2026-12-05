@@ -18,6 +18,27 @@
     <button class="primary" type="submit" id="authBtn">Masuk</button>
     <p class="error" id="authError"></p>
   </form>
+  <form class="card auth-card" id="totpForm" hidden autocomplete="off">
+    <div class="auth-scan"></div>
+    <div class="brand dark">★ STARAI<small>SECURITY OPS</small></div>
+    <h1 id="totpTitle">Verifikasi 2 langkah</h1>
+    <div id="totpSetup" hidden>
+      <p class="muted">Akun ini belum terhubung ke Google Authenticator. Lakukan sekali saja:</p>
+      <ol>
+        <li>Pasang <b>Google Authenticator</b> (atau Microsoft Authenticator / Authy) di HP.</li>
+        <li>Ketuk <b>+</b> &rarr; <b>Pindai kode QR</b>, lalu pindai kode di bawah.</li>
+        <li>Masukkan 6 digit yang muncul di aplikasi.</li>
+      </ol>
+      <div class="qrbox" id="totpQr"></div>
+      <p class="muted small">Tidak bisa memindai? Pilih "Masukkan kunci penyiapan", isi kunci berikut (berbasis waktu):</p>
+      <div class="secret" id="totpSecret"></div>
+    </div>
+    <p class="muted" id="totpHint">Buka Google Authenticator dan masukkan 6 digit kode untuk StarAI.</p>
+    <label>Kode 6 digit<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required placeholder="123456"></label>
+    <button class="primary" type="submit" id="totpBtn">Verifikasi</button>
+    <p class="error" id="totpError"></p>
+    <p class="muted small"><a href="/login">Kembali ke login</a></p>
+  </form>
   <script src="/static/login.js"></script>
 </body>
 </html>

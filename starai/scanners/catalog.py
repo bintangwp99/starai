@@ -19,7 +19,7 @@ CATALOG: dict[str, list[dict]] = {
          "desc": "Header keamanan, cookie, CORS, HTTPS/HSTS, ±40 berkas sensitif, listing direktori, error, source map, CSRF."},
         {"key": "nuclei", "label": "Nuclei", "bin": "nuclei", "desc": "Template misconfiguration, exposure, takeover, panel admin."},
         {"key": "nikto", "label": "Nikto", "bin": "nikto", "desc": "Ribuan pengecekan web server: berkas berbahaya, versi usang, konfigurasi salah."},
-        {"key": "wapiti", "label": "Wapiti (pasif)", "bin": "wapiti", "default": False,
+        {"key": "wapiti", "label": "Wapiti (pasif)", "bin": "wapiti",
          "desc": "Modul backup, htaccess, metode HTTP, CSRF, fingerprint CMS/teknologi. Lebih lama."},
     ],
     "VA": [
@@ -38,7 +38,7 @@ CATALOG: dict[str, list[dict]] = {
         {"key": "sqlmap", "label": "sqlmap", "bin": "sqlmap", "desc": "Konfirmasi SQL injection secara mendalam (risk 1, tanpa dump data)."},
         {"key": "dalfox", "label": "Dalfox", "bin": "dalfox", "desc": "Pemindai XSS (reflected, DOM) dengan verifikasi payload."},
         {"key": "nuclei", "label": "Nuclei fuzzing", "bin": "nuclei", "desc": "Template DAST/fuzzing Nuclei pada parameter (level standar)."},
-        {"key": "wapiti", "label": "Wapiti (aktif)", "bin": "wapiti", "default": False,
+        {"key": "wapiti", "label": "Wapiti (aktif)", "bin": "wapiti",
          "desc": "Modul sql, xss, exec, file, redirect, crlf, ldap. Lebih lama."},
     ],
 }

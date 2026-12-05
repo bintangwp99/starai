@@ -1,6 +1,8 @@
 """CLI admin.
 
     python -m starai.admin buat-user <username>     # buat user / ganti password (password ditanya tanpa tampil)
+    python -m starai.admin reset-2fa <username>     # HP hilang: hapus Google Authenticator, daftar ulang saat login
+    python -m starai.admin jadikan-admin <username> # beri hak admin
     python -m starai.admin jumlah-user
 """
 from __future__ import annotations
@@ -25,6 +27,18 @@ def main(argv: list[str]) -> int:
             return 1
         db.upsert_user(username, auth.hash_password(password))
         print(f"User '{username}' tersimpan.")
+        return 0
+    if len(argv) >= 2 and argv[0] in ("reset-2fa", "jadikan-admin"):
+        user = db.get_user(argv[1])
+        if not user:
+            print(f"User '{argv[1]}' tidak ada.")
+            return 1
+        if argv[0] == "reset-2fa":
+            db.set_totp(user["id"], None)
+            print(f"2FA '{argv[1]}' direset. Pindai QR baru saat login berikutnya.")
+        else:
+            db.set_admin(user["id"], True)
+            print(f"'{argv[1]}' sekarang admin.")
         return 0
     if argv[:1] == ["jumlah-user"]:
         print(db.count_users())

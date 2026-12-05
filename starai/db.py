@@ -38,6 +38,10 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS projects (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE NOT NULL, description TEXT, owner TEXT,
+    target_url TEXT, repo_path TEXT, branch TEXT, server_host TEXT, created_by TEXT, created_at TEXT
+);
 """
 
 MYSQL_SCHEMA = [
@@ -62,6 +66,11 @@ MYSQL_SCHEMA = [
     """CREATE TABLE IF NOT EXISTS sessions (
         token_hash CHAR(64) PRIMARY KEY, user_id INT NOT NULL, expires_at VARCHAR(25) NOT NULL,
         CONSTRAINT fk_sessions_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+    """CREATE TABLE IF NOT EXISTS projects (
+        id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(120) NOT NULL UNIQUE, description TEXT, owner VARCHAR(200),
+        target_url VARCHAR(500), repo_path VARCHAR(500), branch VARCHAR(120), server_host VARCHAR(255),
+        created_by VARCHAR(64), created_at VARCHAR(25)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
 ]
 
@@ -101,12 +110,22 @@ class _Store:
             "scans": [("created_by", "VARCHAR(64)"), ("options", "TEXT")],
             "findings": [("impact", "TEXT"), ("refs", "TEXT"), ("owasp", "VARCHAR(120)"), ("cvss", "VARCHAR(10)"),
                          ("param", "VARCHAR(255)"), ("steps", "TEXT")],
+            "users": [("is_admin", "INT DEFAULT 0"), ("totp_secret", "VARCHAR(64)"), ("totp_last", "INT DEFAULT 0")],
         }
         for table, cols in wanted.items():
             have = self._cols(table)
             for name, typ in cols:
                 if name not in have:
                     self.execute(f"ALTER TABLE {table} ADD COLUMN {name} {typ}")
+        # Proyek dari scan lama (sebelum ada menu Proyek) didaftarkan otomatis
+        for r in self.query("SELECT DISTINCT project FROM scans WHERE project NOT IN (SELECT name FROM projects)"):
+            self.execute("INSERT INTO projects(name,description,created_by,created_at) VALUES (?,?,?,?)",
+                         (r["project"], "", "migrasi", datetime.now().isoformat(timespec="seconds")))
+        # Database lama tanpa admin: pengguna pertama (pemilik instalasi) menjadi admin
+        if not self.one("SELECT id FROM users WHERE is_admin=1"):
+            first = self.one("SELECT MIN(id) AS id FROM users")
+            if first and first["id"] is not None:
+                self.execute("UPDATE users SET is_admin=1 WHERE id=?", (first["id"],))
 
     def _sql(self, sql: str) -> str:
         return sql.replace("?", "%s") if IS_MYSQL else sql
@@ -241,6 +260,46 @@ def delete_scan(scan_id: int) -> None:
     store.execute("DELETE FROM scans WHERE id=?", (scan_id,))
 
 
+# ---------- proyek ----------
+PROJECT_FIELDS = ("description", "owner", "target_url", "repo_path", "branch", "server_host")
+
+
+def list_projects() -> list[dict]:
+    return store.query("SELECT * FROM projects ORDER BY name")
+
+
+def get_project(name: str) -> dict | None:
+    return store.one("SELECT * FROM projects WHERE name=?", (name,))
+
+
+def get_project_by_id(project_id: int) -> dict | None:
+    return store.one("SELECT * FROM projects WHERE id=?", (project_id,))
+
+
+def create_project(name: str, created_by: str = "", **fields) -> int:
+    vals = [fields.get(k, "") or "" for k in PROJECT_FIELDS]
+    return store.execute(f"INSERT INTO projects(name,{','.join(PROJECT_FIELDS)},created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                         (name, *vals, created_by, now()))
+
+
+def update_project(project_id: int, name: str, **fields) -> None:
+    old = get_project_by_id(project_id)
+    sets = ", ".join(f"{k}=?" for k in PROJECT_FIELDS)
+    store.execute(f"UPDATE projects SET name=?, {sets} WHERE id=?",
+                  (name, *[fields.get(k, "") or "" for k in PROJECT_FIELDS], project_id))
+    if old and old["name"] != name:
+        store.execute("UPDATE scans SET project=? WHERE project=?", (name, old["name"]))
+
+
+def delete_project(project_id: int) -> None:
+    proj = get_project_by_id(project_id)
+    if not proj:
+        return
+    for s in store.query("SELECT id FROM scans WHERE project=?", (proj["name"],)):
+        delete_scan(s["id"])
+    store.execute("DELETE FROM projects WHERE id=?", (project_id,))
+
+
 # ---------- users & sessions ----------
 def count_users() -> int:
     return store.one("SELECT COUNT(*) AS n FROM users")["n"]
@@ -250,12 +309,57 @@ def get_user(username: str) -> dict | None:
     return store.one("SELECT * FROM users WHERE username=?", (username,))
 
 
-def upsert_user(username: str, pw_hash: str) -> None:
+def upsert_user(username: str, pw_hash: str, is_admin: bool | None = None) -> None:
     if get_user(username):
         store.execute("UPDATE users SET pw_hash=? WHERE username=?", (pw_hash, username))
         store.execute("DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE username=?)", (username,))
+        if is_admin is not None:
+            store.execute("UPDATE users SET is_admin=? WHERE username=?", (int(is_admin), username))
     else:
-        store.execute("INSERT INTO users(username,pw_hash,created_at) VALUES (?,?,?)", (username, pw_hash, now()))
+        admin = is_admin if is_admin is not None else count_users() == 0  # pengguna pertama otomatis admin
+        store.execute("INSERT INTO users(username,pw_hash,created_at,is_admin,totp_last) VALUES (?,?,?,?,0)",
+                      (username, pw_hash, now(), int(admin)))
+
+
+def get_user_by_id(user_id: int) -> dict | None:
+    return store.one("SELECT * FROM users WHERE id=?", (user_id,))
+
+
+def list_users() -> list[dict]:
+    rows = store.query("SELECT u.id, u.username, u.is_admin, u.totp_secret, u.created_at, "
+                       "(SELECT COUNT(*) FROM sessions s WHERE s.user_id=u.id AND s.expires_at>?) AS sessions "
+                       "FROM users u ORDER BY u.id", (now(),))
+    return [{"id": r["id"], "username": r["username"], "is_admin": bool(r["is_admin"]), "totp": bool(r["totp_secret"]),
+             "created_at": r["created_at"], "sessions": r["sessions"]} for r in rows]
+
+
+def count_admins() -> int:
+    return store.one("SELECT COUNT(*) AS n FROM users WHERE is_admin=1")["n"]
+
+
+def set_password(user_id: int, pw_hash: str, keep_token_hash: str = "") -> None:
+    """Ganti password dan akhiri semua sesi lain pengguna itu."""
+    store.execute("UPDATE users SET pw_hash=? WHERE id=?", (pw_hash, user_id))
+    store.execute("DELETE FROM sessions WHERE user_id=? AND token_hash<>?", (user_id, keep_token_hash))
+
+
+def set_totp(user_id: int, secret: str | None, last_step: int = 0) -> None:
+    store.execute("UPDATE users SET totp_secret=?, totp_last=? WHERE id=?", (secret, last_step, user_id))
+    if not secret:
+        store.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+
+
+def set_totp_last(user_id: int, step: int) -> None:
+    store.execute("UPDATE users SET totp_last=? WHERE id=?", (step, user_id))
+
+
+def set_admin(user_id: int, is_admin: bool) -> None:
+    store.execute("UPDATE users SET is_admin=? WHERE id=?", (int(is_admin), user_id))
+
+
+def delete_user(user_id: int) -> None:
+    store.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+    store.execute("DELETE FROM users WHERE id=?", (user_id,))
 
 
 def create_session(token_hash: str, user_id: int, expires_at: str) -> None:
@@ -263,8 +367,12 @@ def create_session(token_hash: str, user_id: int, expires_at: str) -> None:
 
 
 def session_user(token_hash: str) -> dict | None:
-    return store.one("SELECT u.id, u.username FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?",
-                     (token_hash, now()))
+    row = store.one("SELECT u.id, u.username, u.is_admin, u.totp_secret FROM sessions s JOIN users u ON u.id=s.user_id "
+                    "WHERE s.token_hash=? AND s.expires_at>?", (token_hash, now()))
+    if not row:
+        return None
+    return {"id": row["id"], "username": row["username"], "is_admin": bool(row["is_admin"]), "totp": bool(row["totp_secret"]),
+            "token_hash": token_hash}
 
 
 def delete_session(token_hash: str) -> None:

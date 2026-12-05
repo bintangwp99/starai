@@ -33,7 +33,44 @@ form.onsubmit = async (e) => {
       if (password !== form.password2.value) throw new Error("Password tidak sama.");
       await post("/api/setup", { username, password });
     }
-    await post("/api/login", { username, password });
-    location.href = "/";
+    const r = await post("/api/login", { username, password });
+    if (r.ok) { location.href = "/"; return; }
+    showTotp(r);
   } catch (ex) { err.textContent = ex.message; }
+};
+
+// ---------- langkah 2: Google Authenticator ----------
+const totp = document.getElementById("totpForm");
+let pending = "";
+function showTotp(r) {
+  pending = r.pending;
+  form.hidden = true;
+  totp.hidden = false;
+  const setup = r.mfa === "setup";
+  document.getElementById("totpSetup").hidden = !setup;
+  document.getElementById("totpTitle").textContent = setup ? "Aktifkan Google Authenticator" : "Verifikasi 2 langkah";
+  document.getElementById("totpHint").textContent = setup
+    ? "Setelah QR dipindai, masukkan kode 6 digit untuk mengaktifkan dan masuk."
+    : "Buka Google Authenticator dan masukkan 6 digit kode untuk StarAI.";
+  document.getElementById("totpBtn").textContent = setup ? "Aktifkan & masuk" : "Verifikasi";
+  if (setup) {
+    // SVG QR dibuat server (pustaka qrcode) dari otpauth URI; tidak memuat apa pun dari pihak ketiga
+    document.getElementById("totpQr").innerHTML = r.qr || "";
+    document.getElementById("totpQr").hidden = !r.qr;
+    document.getElementById("totpSecret").textContent = r.secret.replace(/(.{4})/g, "$1 ").trim();
+  }
+  totp.code.focus();
+}
+totp.onsubmit = async (e) => {
+  e.preventDefault();
+  const terr = document.getElementById("totpError");
+  terr.textContent = "";
+  try {
+    await post("/api/login/2fa", { pending, code: totp.code.value.replace(/\s/g, "") });
+    location.href = "/";
+  } catch (ex) {
+    terr.textContent = ex.message;
+    totp.code.value = "";
+    if (/kedaluwarsa|Terlalu banyak/.test(ex.message)) setTimeout(() => location.reload(), 2500);
+  }
 };

@@ -11,6 +11,7 @@
   <div class="brand">★ STARAI<small>SECURITY OPS</small></div>
   <nav>
     <button data-view="dashboard" class="active">Dashboard</button>
+    <button data-view="projects">Proyek</button>
     <div class="navsep">Modul</div>
     <button data-view="sast">SAST</button>
     <button data-view="dast">DAST</button>
@@ -20,8 +21,10 @@
     <button data-view="report">Laporan</button>
     <button data-view="history">Riwayat</button>
     <button data-view="system">Sistem &amp; AI</button>
+    <div class="navsep">Admin</div>
+    <button data-view="account">Akun saya</button>
+    <button data-view="users" data-adminonly hidden>Pengguna</button>
   </nav>
-  <div class="tools" id="toolStatus"></div>
   <div class="who"><span id="whoami"></span><button id="logoutBtn">Keluar</button></div>
 </aside>
 
@@ -74,6 +77,68 @@
         <tbody id="dashRows" data-rows="dash"></tbody></table>
       </div>
     </div>
+  </section>
+
+  <!-- PROYEK -->
+  <section id="view-projects" class="view">
+    <header class="top"><div><h1>Proyek</h1><p class="muted">Daftarkan aplikasi yang akan diuji beserta targetnya; form modul akan terisi otomatis.</p></div>
+      <button class="primary" id="projNewBtn">+ Tambah proyek</button></header>
+    <form class="card form" id="projForm" hidden autocomplete="off">
+      <h3 id="projFormTitle">Proyek baru</h3>
+      <input type="hidden" name="id">
+      <div class="cols2"><label>Nama proyek / aplikasi<input name="name" required maxlength="120" placeholder="starjastip"></label>
+        <label>Penanggung jawab aplikasi (opsional)<input name="owner" maxlength="200" placeholder="Tim / nama PIC"></label></div>
+      <label>Deskripsi (opsional)<textarea name="description" rows="2" maxlength="2000" placeholder="Aplikasi jasa titip, Laravel + MySQL"></textarea></label>
+      <h3>Target default</h3>
+      <div class="cols2"><label>URL aplikasi (DAST, VA, Pentest)<input name="target_url" placeholder="https://app.contoh.id"></label>
+        <label>Host / IP server (VA)<input name="server_host" placeholder="139.190.110.62"></label></div>
+      <div class="cols2"><label>Repositori kode (SAST)<input name="repo_path" placeholder="https://github.com/user/repo"></label>
+        <label>Cabang (opsional)<input name="branch" placeholder="main"></label></div>
+      <p class="hint">Token Git dan kredensial login tidak disimpan di proyek; diisi saat menjalankan scan.</p>
+      <div class="row-between"><p class="error" id="projErr"></p><div><button type="button" id="projCancel">Batal</button> <button type="submit" class="primary">Simpan proyek</button></div></div>
+    </form>
+    <div class="card"><table class="tbl"><thead><tr><th>Proyek</th><th>Target</th><th>Modul diuji</th><th>Scan</th><th>Skor terakhir</th><th>Terakhir</th><th></th></tr></thead>
+      <tbody id="projRows"></tbody></table></div>
+  </section>
+
+  <!-- AKUN SAYA -->
+  <section id="view-account" class="view">
+    <header class="top"><div><h1>Akun saya</h1><p class="muted" id="accMeta"></p></div></header>
+    <div class="grid g2">
+      <form class="card form" id="pwForm" autocomplete="off">
+        <h3>Ganti password</h3>
+        <label>Password lama<input name="old_password" type="password" required autocomplete="current-password"></label>
+        <label>Password baru (min. 10 karakter)<input name="new_password" type="password" required minlength="10" autocomplete="new-password"></label>
+        <label>Ulangi password baru<input name="new_password2" type="password" required minlength="10" autocomplete="new-password"></label>
+        <label data-totp-row>Kode Google Authenticator<input name="code" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" placeholder="123456" autocomplete="one-time-code"></label>
+        <div class="row-between"><p class="error" id="pwErr"></p><button class="primary" type="submit">Simpan password</button></div>
+        <p class="okline" id="pwOk" hidden>Password diganti. Sesi di perangkat lain sudah diakhiri.</p>
+      </form>
+      <div class="card">
+        <h3>Verifikasi 2 langkah (Google Authenticator)</h3>
+        <div id="acc2fa"></div>
+        <ol class="steps small">
+          <li>Setiap login meminta kode 6 digit dari aplikasi Google Authenticator / Microsoft Authenticator / Authy.</li>
+          <li>HP hilang atau ganti HP? Minta admin menekan <b>Reset 2FA</b> di menu Pengguna, lalu pindai QR baru saat login.</li>
+          <li>Darurat di server: <code>sudo docker compose exec app python -m starai.admin reset-2fa &lt;username&gt;</code></li>
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <!-- PENGGUNA (admin) -->
+  <section id="view-users" class="view">
+    <header class="top"><div><h1>Pengguna</h1><p class="muted">Kelola akun yang boleh masuk ke StarAI. Semua akun wajib Google Authenticator.</p></div></header>
+    <form class="card form" id="userForm" autocomplete="off">
+      <h3>Tambah pengguna</h3>
+      <div class="cols3"><label>Username<input name="username" required maxlength="64" placeholder="auditor1" autocomplete="off"></label>
+        <label>Password awal (min. 10 karakter)<input name="password" type="password" required minlength="10" autocomplete="new-password"></label>
+        <label class="chk" style="align-self:end"><input type="checkbox" name="is_admin"> Jadikan admin</label></div>
+      <div class="row-between"><p class="hint">Pengguna baru memindai QR Google Authenticator pada login pertamanya.</p><button class="primary" type="submit">Tambah pengguna</button></div>
+      <p class="error" id="userErr"></p>
+    </form>
+    <div class="card"><table class="tbl"><thead><tr><th>Username</th><th>Peran</th><th>2FA</th><th>Sesi aktif</th><th>Dibuat</th><th></th></tr></thead>
+      <tbody id="userRows"></tbody></table></div>
   </section>
 
   <!-- MODUL (diisi app.js) -->
@@ -165,6 +230,10 @@
 </main>
 
 <datalist id="projectList"></datalist>
+<dialog id="pwDlg"><form class="form" id="pwDlgForm" autocomplete="off"><h3 id="pwDlgTitle">Reset password</h3>
+  <label>Password baru (min. 10 karakter)<input name="password" type="password" required minlength="10" autocomplete="new-password"></label>
+  <p class="error" id="pwDlgErr"></p>
+  <div class="dlg-actions"><button type="button" id="pwDlgCancel">Batal</button><button class="primary" type="submit">Simpan</button></div></form></dialog>
 <dialog id="findingDlg"><div id="findingDetail"></div><form method="dialog" class="dlg-actions"><span id="fpActions"></span><button>Tutup</button></form></dialog>
 <script src="/static/app.js"></script>
 </body>

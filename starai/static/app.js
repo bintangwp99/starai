@@ -25,10 +25,10 @@ const jam = (iso) => iso ? new Date(iso).toLocaleTimeString("id-ID", { hour: "2-
 const kapan = (iso) => !iso ? "-" : new Date(iso).toDateString() === new Date().toDateString() ? `hari ini ${jam(iso)}` : `${tanggal(iso)} ${jam(iso)}`;
 const enc = encodeURIComponent;
 
-let state = { projects: [], project: localStorage.getItem("starai.project") || "", overview: null, scan: null, scanFindings: [], tools: null };
+let state = { projects: [], project: localStorage.getItem("starai.project") || "", overview: null, scan: null, scanFindings: [], tools: null, me: null };
 
 // =============== navigasi ===============
-const VIEWS = ["dashboard", "sast", "dast", "va", "pentest", "report", "history", "system", "scan"];
+const VIEWS = ["dashboard", "projects", "sast", "dast", "va", "pentest", "report", "history", "system", "account", "users", "scan"];
 function show(view, arg) {
   if (!VIEWS.includes(view)) view = "dashboard";
   $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${view}`));
@@ -39,6 +39,9 @@ function show(view, arg) {
   if (view === "history") renderHistory();
   if (view === "report") renderReport();
   if (view === "system") renderSystem();
+  if (view === "projects") renderProjects();
+  if (view === "account") renderAccount();
+  if (view === "users") renderUsers();
   if (view === "scan") openScan(Number(arg));
   const mod = MODS.find((m) => m.toLowerCase() === view);
   if (mod) renderModuleHistory(mod);
@@ -52,26 +55,8 @@ document.addEventListener("click", (e) => {
 window.addEventListener("hashchange", () => { const [v, a] = location.hash.slice(1).split("/"); show(v, a); });
 
 // =============== status tool ===============
-function renderToolChecks() {
-  const cat = state.tools?.catalog || {};
-  $$("form.scanform").forEach((form) => {
-    const m = form.dataset.module, box = $("[data-tools]", form);
-    if (!box || !cat[m] || box.dataset.ready) return;
-    box.dataset.ready = "1";
-    box.innerHTML = cat[m].map((t) => `<label class="toolchk ${t.installed ? "" : "na"}" title="${esc(t.desc)}">
-        <input type="checkbox" name="tool" value="${esc(t.key)}" ${t.default ? "checked" : ""} ${t.installed ? "" : "disabled"}>
-        <span><b>${esc(t.label)}</b>${t.installed ? "" : ` <em>belum terpasang</em>`}<small>${esc(t.desc)}</small></span></label>`).join("");
-    const count = () => { $("[data-toolcount]", form).textContent = `(${$$("input:checked", box).length} dipilih)`; };
-    box.addEventListener("change", count); count();
-  });
-}
 async function loadTools() {
-  const t = state.tools = await api("/api/tools");
-  renderToolChecks();
-  $("#toolStatus").innerHTML = `<div>Mesin pindai</div>` +
-    Object.entries(t.external).map(([k, v]) => `<div title="${v ? "Terpasang" : "Tidak terpasang, memakai pemeriksaan bawaan"}">${k}<span class="${v ? "on" : "off"}">${v ? "online" : "bawaan"}</span></div>`).join("") +
-    `<div title="${esc(t.ai.active ? t.ai.model : t.ai.reason || "")}" data-goto="system" class="clickable">Triase AI<span class="${t.ai.active ? "on" : "bad"}">${t.ai.active ? esc(t.ai.provider) : "off"}</span></div>` +
-    `<div>Database<span class="on">${esc(t.database)}</span></div>`;
+  state.tools = await api("/api/tools");
 }
 
 // =============== proyek ===============
@@ -83,8 +68,28 @@ async function loadProjects() {
     if (state.projects.some((p) => p.project === state.project)) sel.value = state.project;
   }
   if (!state.projects.some((p) => p.project === state.project)) state.project = state.projects[0]?.project || "";
+  fillProjectSelects();
 }
-function setProject(p) { state.project = p; localStorage.setItem("starai.project", p); $("#projectSelect").value = p; $("#reportProject").value = p; }
+function setProject(p) {
+  state.project = p; localStorage.setItem("starai.project", p);
+  $("#projectSelect").value = p; $("#reportProject").value = p;
+  $$("[data-projsel]").forEach((sel) => { if (sel.value !== p) { sel.value = p; prefill(sel.form, true); } });
+}
+// isi target form modul dari data proyek (tidak menimpa isian yang sudah diketik, kecuali saat proyek diganti)
+function prefill(form, force = false) {
+  const pr = state.projects.find((x) => x.project === form.project.value);
+  if (!pr) return;
+  for (const k of ["target_url", "repo_path", "server_host", "branch"]) {
+    const el = form.elements[k];
+    if (el && (force || !el.value.trim() || el.dataset.auto === "1")) { el.value = pr[k] || ""; el.dataset.auto = "1"; }
+  }
+}
+function fillProjectSelects() {
+  const opts = state.projects.length
+    ? state.projects.map((p) => `<option value="${esc(p.project)}">${esc(p.project)}</option>`).join("")
+    : `<option value="">(belum ada proyek, tambah dulu)</option>`;
+  $$("[data-projsel]").forEach((sel) => { sel.innerHTML = opts; sel.value = state.project; prefill(sel.form, true); });
+}
 $("#projectSelect").onchange = (e) => { setProject(e.target.value); loadOverview(); };
 $("#reportProject").onchange = (e) => { setProject(e.target.value); renderReport(); };
 
@@ -277,11 +282,10 @@ function buildModuleViews() {
       <p class="lead">${ui.desc}</p>
       <form class="card form scanform" data-module="${m}" autocomplete="off">
         <h3>1. Target</h3>
-        <label>Nama proyek<input name="project" required list="projectList" placeholder="starjastip"></label>
+        <div class="projpick"><label>Proyek<select name="project" required data-projsel></select></label>
+          <a href="#projects" data-goto="projects" class="small">+ tambah / kelola proyek</a></div>
         ${ui.fields}
-        <h3>2. Alat pemindai <span class="muted small" data-toolcount></span></h3>
-        <div class="toolgrid" data-tools><p class="muted small">Memuat daftar alat…</p></div>
-        <h3>3. Izin pengujian</h3>
+        <h3>2. Izin pengujian</h3>
         <label>Nama penanggung jawab<input name="consent_by" placeholder="Nama lengkap"></label>
         <label class="chk consent"><input type="checkbox" name="consent"> Saya pemilik aset ini atau memegang izin tertulis untuk mengujinya.</label>
         <div class="row-between"><p class="muted" data-hint>Centang izin lalu jalankan.</p><button type="submit" class="primary" disabled>Jalankan ${ui.title}</button></div>
@@ -300,7 +304,7 @@ function buildModuleViews() {
       }
     };
     form.addEventListener("input", sync); form.addEventListener("change", sync); sync();
-    if (state.project) form.project.value = state.project;
+    form.project.onchange = () => { setProject(form.project.value); prefill(form); };
     form.consent_by.value = localStorage.getItem("starai.consent_by") || "";
     form.onsubmit = (e) => { e.preventDefault(); submitScan(m, form, sec); };
     sync();
@@ -316,8 +320,6 @@ async function submitScan(m, form, sec) {
     mode: g("mode") || (m === "SAST" ? "whitebox" : "blackbox"), depth: g("depth") || "standar",
     pentest_level: g("pentest_level") || "aman", branch: g("branch"), git_token: g("git_token"),
   };
-  if ($("[data-tools] input", form)) body.tools = { [m]: $$("[data-tools] input[name=tool]:checked", form).map((i) => i.value) };
-  if (body.tools && !body.tools[m].length) { $("[data-err]", sec).textContent = "Pilih minimal satu alat pemindai."; return; }
   const kind = g("auth_kind");
   if (kind && kind !== "none") {
     body.web_auth = { kind, value: g("auth_value"), header_name: g("header_name"), username: g("auth_user"), password: fd.get("auth_pass") || "",
@@ -473,7 +475,139 @@ $("#aiTestBtn").onclick = async () => {
 
 // =============== mulai ===============
 $("#logoutBtn").onclick = async () => { await fetch("/api/logout", { method: "POST" }); location.href = "/login"; };
-api("/api/me").then((m) => $("#whoami").textContent = m.username);
+api("/api/me").then((m) => {
+  state.me = m;
+  $("#whoami").textContent = m.username + (m.is_admin ? " · admin" : "");
+  $$("[data-adminonly]").forEach((el) => el.hidden = !m.is_admin);
+});
 buildModuleViews();
 loadTools();
 loadProjects().then(() => { const [v, a] = location.hash.slice(1).split("/"); show(v || "dashboard", a); });
+
+
+// =============== proyek ===============
+async function renderProjects() {
+  await loadProjects();
+  const isAdmin = state.me?.is_admin;
+  $("#projRows").innerHTML = state.projects.map((p) => `<tr>
+    <td><b>${esc(p.project)}</b>${p.description ? `<div class="muted small">${esc(p.description)}</div>` : ""}${p.owner ? `<div class="muted small">PIC: ${esc(p.owner)}</div>` : ""}</td>
+    <td class="loc small">${[p.target_url, p.server_host, p.repo_path].filter(Boolean).map(esc).join("<br>") || `<span class="muted">-</span>`}</td>
+    <td>${p.modules.map((m) => `<span class="pill">${MOD_LABEL[m]}</span>`).join(" ") || `<span class="muted">belum</span>`}</td>
+    <td>${p.scans}${p.running ? ` <span class="pill amber">${p.running} jalan</span>` : ""}</td>
+    <td>${p.score ?? "-"}</td><td>${kapan(p.last_at)}</td>
+    <td class="acts"><a href="#" data-pact="open" data-name="${esc(p.project)}">dashboard</a>
+      <a href="#" data-pact="edit" data-name="${esc(p.project)}">edit</a>
+      ${isAdmin && p.id ? `<a href="#" data-pact="del" data-name="${esc(p.project)}" class="danger">hapus</a>` : ""}</td></tr>`).join("")
+    || `<tr><td colspan="7" class="muted">Belum ada proyek. Klik "+ Tambah proyek".</td></tr>`;
+}
+function openProjectForm(p) {
+  const f = $("#projForm");
+  f.hidden = false; f.reset(); $("#projErr").textContent = "";
+  $("#projFormTitle").textContent = p ? `Edit proyek ${p.project}` : "Proyek baru";
+  f.elements.id.value = p?.id || "";
+  if (p) for (const k of ["description", "owner", "target_url", "repo_path", "branch", "server_host"]) f.elements[k].value = p[k] || "";
+  f.elements.name.value = p?.project || "";
+  f.scrollIntoView({ behavior: "smooth" }); f.elements.name.focus();
+}
+$("#projNewBtn").onclick = () => openProjectForm(null);
+$("#projCancel").onclick = () => { $("#projForm").hidden = true; };
+$("#projForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const f = e.target, body = Object.fromEntries(["name", "description", "owner", "target_url", "repo_path", "branch", "server_host"].map((k) => [k, f.elements[k].value.trim()]));
+  try {
+    if (f.elements.id.value) await post(`/api/projects/${f.elements.id.value}`, body, "PUT");
+    else await post("/api/projects", body);
+    f.hidden = true;
+    setProject(body.name);
+    await renderProjects();
+  } catch (err) { $("#projErr").textContent = err.message; }
+};
+$("#projRows").addEventListener("click", async (e) => {
+  const a = e.target.closest("[data-pact]");
+  if (!a) return;
+  e.preventDefault();
+  const p = state.projects.find((x) => x.project === a.dataset.name);
+  if (a.dataset.pact === "open") { setProject(p.project); show("dashboard"); }
+  if (a.dataset.pact === "edit") {
+    if (!p.id) { openProjectForm(p); $("#projFormTitle").textContent = `Daftarkan proyek ${p.project}`; return; }
+    openProjectForm(p);
+  }
+  if (a.dataset.pact === "del") {
+    if (!confirm(`Hapus proyek "${p.project}" beserta ${p.scans} riwayat scan dan temuannya? Tindakan ini tidak bisa dibatalkan.`)) return;
+    try { await api(`/api/projects/${p.id}`, { method: "DELETE" }); await renderProjects(); } catch (err) { alert(err.message); }
+  }
+});
+
+// =============== akun saya ===============
+async function renderAccount() {
+  const m = state.me = await api("/api/me");
+  $("#accMeta").textContent = `Masuk sebagai ${m.username}${m.is_admin ? " (admin)" : ""}`;
+  $("[data-totp-row]").hidden = !m.totp;
+  $("#acc2fa").innerHTML = m.totp
+    ? `<p><span class="pill">aktif</span> Akun ini dilindungi Google Authenticator.</p>`
+    : `<p><span class="pill amber">belum aktif</span> ${m.require_2fa ? "Akan diminta saat login berikutnya." : "2FA dimatikan di server (STARAI_2FA=0)."}</p>`;
+}
+$("#pwForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  $("#pwErr").textContent = ""; $("#pwOk").hidden = true;
+  if (f.new_password.value !== f.new_password2.value) { $("#pwErr").textContent = "Password baru tidak sama."; return; }
+  try {
+    await post("/api/me/password", { old_password: f.old_password.value, new_password: f.new_password.value, code: f.code.value.replace(/\s/g, "") });
+    f.reset(); $("#pwOk").hidden = false;
+  } catch (err) { $("#pwErr").textContent = err.message; }
+};
+
+// =============== pengguna (admin) ===============
+async function renderUsers() {
+  if (!state.me) state.me = await api("/api/me");
+  if (!state.me.is_admin) { show("dashboard"); return; }
+  const users = await api("/api/admin/users");
+  $("#userRows").innerHTML = users.map((u) => `<tr>
+    <td><b>${esc(u.username)}</b>${u.username === state.me.username ? ` <span class="muted small">(Anda)</span>` : ""}</td>
+    <td>${u.is_admin ? `<span class="pill">admin</span>` : `<span class="pill amber">penguji</span>`}</td>
+    <td>${u.totp ? `<span class="pill">aktif</span>` : `<span class="pill red">belum</span>`}</td>
+    <td>${u.sessions}</td><td>${kapan(u.created_at)}</td>
+    <td class="acts">
+      <a href="#" data-uact="pw" data-id="${u.id}" data-name="${esc(u.username)}">reset password</a>
+      ${u.totp ? `<a href="#" data-uact="2fa" data-id="${u.id}" data-name="${esc(u.username)}">reset 2FA</a>` : ""}
+      ${u.username !== state.me.username ? `<a href="#" data-uact="role" data-id="${u.id}" data-admin="${u.is_admin ? 1 : 0}" data-name="${esc(u.username)}">${u.is_admin ? "cabut admin" : "jadikan admin"}</a>
+      <a href="#" data-uact="del" data-id="${u.id}" data-name="${esc(u.username)}" class="danger">hapus</a>` : ""}</td></tr>`).join("");
+}
+$("#userForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  $("#userErr").textContent = "";
+  try {
+    await post("/api/admin/users", { username: f.username.value.trim(), password: f.password.value, is_admin: f.is_admin.checked });
+    f.reset(); renderUsers();
+  } catch (err) { $("#userErr").textContent = err.message; }
+};
+let pwTarget = null;
+$("#userRows").addEventListener("click", async (e) => {
+  const a = e.target.closest("[data-uact]");
+  if (!a) return;
+  e.preventDefault();
+  const id = a.dataset.id, name = a.dataset.name;
+  try {
+    if (a.dataset.uact === "pw") {
+      pwTarget = id; $("#pwDlgTitle").textContent = `Reset password ${name}`; $("#pwDlgErr").textContent = "";
+      $("#pwDlgForm").reset(); $("#pwDlg").showModal(); return;
+    }
+    if (a.dataset.uact === "2fa" && confirm(`Reset Google Authenticator milik ${name}? Ia harus memindai QR baru saat login berikutnya.`))
+      await post(`/api/admin/users/${id}`, { reset_2fa: true }, "PATCH");
+    if (a.dataset.uact === "role" && confirm(`${a.dataset.admin === "1" ? "Cabut hak admin dari" : "Jadikan admin:"} ${name}?`))
+      await post(`/api/admin/users/${id}`, { is_admin: a.dataset.admin !== "1" }, "PATCH");
+    if (a.dataset.uact === "del" && confirm(`Hapus pengguna ${name}? Sesi loginnya langsung berakhir.`))
+      await api(`/api/admin/users/${id}`, { method: "DELETE" });
+    renderUsers();
+  } catch (err) { alert(err.message); }
+});
+$("#pwDlgCancel").onclick = () => $("#pwDlg").close();
+$("#pwDlgForm").onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    await post(`/api/admin/users/${pwTarget}`, { password: e.target.password.value }, "PATCH");
+    $("#pwDlg").close(); renderUsers();
+  } catch (err) { $("#pwDlgErr").textContent = err.message; }
+};

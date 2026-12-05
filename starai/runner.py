@@ -163,9 +163,22 @@ def overview(project: str, exclude: set[int] | None = None, with_prev: bool = Tr
 
 
 def projects() -> list[dict]:
+    """Proyek terdaftar + statistik scan (jumlah, terakhir, sedang berjalan, skor modul terakhir)."""
     out: dict[str, dict] = {}
+    for pr in db.list_projects():
+        out[pr["name"]] = {"project": pr["name"], "id": pr["id"], "scans": 0, "last_at": None, "running": 0, "score": None,
+                           "modules": [], **{k: pr.get(k) or "" for k in db.PROJECT_FIELDS},
+                           "created_by": pr.get("created_by") or "", "created_at": pr.get("created_at")}
     for s in db.list_scans():
-        p = out.setdefault(s["project"], {"project": s["project"], "scans": 0, "last_at": s["started_at"], "running": 0})
+        p = out.setdefault(s["project"], {"project": s["project"], "id": None, "scans": 0, "last_at": None, "running": 0,
+                                          "score": None, "modules": [], **{k: "" for k in db.PROJECT_FIELDS}})
         p["scans"] += 1
         p["running"] += s["status"] == "running"
-    return list(out.values())
+        if not p["last_at"] or (s["started_at"] or "") > p["last_at"]:
+            p["last_at"] = s["started_at"]
+        if s["status"] == "done" and p["score"] is None:
+            p["score"] = s.get("score")
+        for m in s["modules"]:
+            if m not in p["modules"]:
+                p["modules"].append(m)
+    return sorted(out.values(), key=lambda x: (x["last_at"] or x.get("created_at") or ""), reverse=True)

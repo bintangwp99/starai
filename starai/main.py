@@ -18,7 +18,7 @@ from .scanners.base import has_tool
 from .scanners.web import AuthConfig
 
 STATIC = Path(__file__).parent / "static"
-PUBLIC = {"/login", "/api/login", "/api/setup", "/healthz", "/favicon.ico"}
+PUBLIC = {"/login", "/api/login", "/api/login/2fa", "/api/setup", "/healthz", "/favicon.ico"}
 
 
 @asynccontextmanager
@@ -81,18 +81,49 @@ def setup(body: LoginIn, request: Request):
     return {"ok": True}
 
 
-@app.post("/api/login")
-def login(body: LoginIn, request: Request):
-    ip = request.client.host if request.client else "?"
-    if auth.blocked(ip):
-        raise HTTPException(429, "Terlalu banyak percobaan gagal. Coba lagi 15 menit lagi.")
-    token = auth.login(body.username, body.password, ip)
-    if not token:
-        raise HTTPException(401, "Username atau password salah.")
+def _ip(request: Request) -> str:
+    return request.client.host if request.client else "?"
+
+
+def _session_response(token: str) -> JSONResponse:
     resp = JSONResponse({"ok": True})
     resp.set_cookie(auth.COOKIE, token, max_age=auth.SESSION_HOURS * 3600, httponly=True,
                     secure=auth.COOKIE_SECURE, samesite="strict", path="/")
     return resp
+
+
+@app.post("/api/login")
+def login(body: LoginIn, request: Request):
+    """Langkah 1: username + password. Bila 2FA aktif, balasan berisi token sementara untuk langkah 2 (kode TOTP)."""
+    ip = _ip(request)
+    if auth.blocked(ip):
+        raise HTTPException(429, "Terlalu banyak percobaan gagal. Coba lagi 15 menit lagi.")
+    user = auth.check_password(body.username, body.password, ip)
+    if not user:
+        raise HTTPException(401, "Username atau password salah.")
+    if not auth.REQUIRE_2FA:
+        return _session_response(auth.start_session(user["id"]))
+    return auth.begin_login(user)
+
+
+class TotpIn(BaseModel):
+    pending: str = Field(max_length=100)
+    code: str = Field(max_length=12)
+
+
+@app.post("/api/login/2fa")
+def login_2fa(body: TotpIn, request: Request):
+    """Langkah 2: kode 6 digit dari Google Authenticator (sekaligus aktivasi pada login pertama)."""
+    ip = _ip(request)
+    if auth.blocked(ip):
+        raise HTTPException(429, "Terlalu banyak percobaan gagal. Coba lagi 15 menit lagi.")
+    try:
+        token = auth.finish_login(body.pending, body.code, ip)
+    except PermissionError as e:
+        raise HTTPException(401, str(e)) from e
+    if not token:
+        raise HTTPException(401, "Kode autentikator salah. Pastikan jam HP sinkron (otomatis).")
+    return _session_response(token)
 
 
 @app.post("/api/logout")
@@ -105,7 +136,106 @@ def logout(request: Request):
 
 @app.get("/api/me")
 def me(request: Request):
-    return {"username": request.state.user["username"]}
+    u = request.state.user
+    return {"username": u["username"], "is_admin": u["is_admin"], "totp": u["totp"], "require_2fa": auth.REQUIRE_2FA}
+
+
+class PasswordChangeIn(BaseModel):
+    old_password: str = Field(max_length=200)
+    new_password: str = Field(max_length=200)
+    code: str = Field("", max_length=12)
+
+
+@app.post("/api/me/password")
+def change_my_password(body: PasswordChangeIn, request: Request):
+    u = request.state.user
+    full = db.get_user_by_id(u["id"])
+    if not auth.verify_password(body.old_password, full["pw_hash"]):
+        raise HTTPException(400, "Password lama salah.")
+    if full.get("totp_secret"):
+        step = auth.totp_verify(full["totp_secret"], body.code, int(full.get("totp_last") or 0))
+        if step is None:
+            raise HTTPException(400, "Kode autentikator salah.")
+        db.set_totp_last(u["id"], step)
+    err = auth.validate_new_password(u["username"], body.new_password)
+    if err:
+        raise HTTPException(400, err)
+    if body.new_password == body.old_password:
+        raise HTTPException(400, "Password baru harus berbeda dari password lama.")
+    db.set_password(u["id"], auth.hash_password(body.new_password), keep_token_hash=u["token_hash"])
+    return {"ok": True}
+
+
+# ---------- admin pengguna ----------
+def _require_admin(request: Request) -> dict:
+    if not request.state.user.get("is_admin"):
+        raise HTTPException(403, "Hanya admin.")
+    return request.state.user
+
+
+class NewUserIn(BaseModel):
+    username: str = Field(max_length=64)
+    password: str = Field(max_length=200)
+    is_admin: bool = False
+
+
+class UserUpdateIn(BaseModel):
+    password: str | None = Field(None, max_length=200)
+    is_admin: bool | None = None
+    reset_2fa: bool = False
+
+
+@app.get("/api/admin/users")
+def admin_users(request: Request):
+    _require_admin(request)
+    return db.list_users()
+
+
+@app.post("/api/admin/users")
+def admin_create_user(body: NewUserIn, request: Request):
+    _require_admin(request)
+    username = body.username.strip()
+    err = auth.validate_new_password(username, body.password)
+    if err:
+        raise HTTPException(400, err)
+    if db.get_user(username):
+        raise HTTPException(409, "Username sudah dipakai.")
+    db.upsert_user(username, auth.hash_password(body.password), is_admin=body.is_admin)
+    return {"ok": True}
+
+
+@app.patch("/api/admin/users/{user_id}")
+def admin_update_user(user_id: int, body: UserUpdateIn, request: Request):
+    me_ = _require_admin(request)
+    target = db.get_user_by_id(user_id)
+    if not target:
+        raise HTTPException(404, "Pengguna tidak ditemukan.")
+    if body.password is not None:
+        err = auth.validate_new_password(target["username"], body.password)
+        if err:
+            raise HTTPException(400, err)
+        db.set_password(user_id, auth.hash_password(body.password), keep_token_hash=me_["token_hash"] if user_id == me_["id"] else "")
+    if body.is_admin is not None:
+        if not body.is_admin and target["is_admin"] and db.count_admins() <= 1:
+            raise HTTPException(400, "Harus ada minimal satu admin.")
+        db.set_admin(user_id, body.is_admin)
+    if body.reset_2fa:
+        db.set_totp(user_id, None)
+    return {"ok": True}
+
+
+@app.delete("/api/admin/users/{user_id}")
+def admin_delete_user(user_id: int, request: Request):
+    me_ = _require_admin(request)
+    if user_id == me_["id"]:
+        raise HTTPException(400, "Tidak bisa menghapus akun sendiri.")
+    target = db.get_user_by_id(user_id)
+    if not target:
+        raise HTTPException(404, "Pengguna tidak ditemukan.")
+    if target["is_admin"] and db.count_admins() <= 1:
+        raise HTTPException(400, "Harus ada minimal satu admin.")
+    db.delete_user(user_id)
+    return {"ok": True}
 
 
 @app.get("/healthz")
@@ -231,6 +361,9 @@ def create_scan(body: ScanIn, request: Request):
                "auth_info": "; ".join(infos)}
     if body.tools is not None:
         options["tools"] = {m: [k for k in v if k in catalog.keys(m)] for m, v in body.tools.items() if m in mods}
+    if not db.get_project(body.project.strip()):
+        db.create_project(body.project.strip(), request.state.user["username"], target_url=url,
+                          repo_path=body.repo_path.strip(), server_host=host, branch=body.branch.strip())
     req = ScanRequest(project=body.project.strip(), target_url=url, repo_path=body.repo_path.strip(), server_host=host,
                       modules=mods, mode=body.mode, consent_by=body.consent_by.strip(), options=options, secrets=secrets)
     return {"id": runner.start(req, created_by=request.state.user["username"])}
@@ -302,6 +435,63 @@ def get_report(scan_id: int):
 @app.get("/api/projects")
 def projects():
     return runner.projects()
+
+
+class ProjectIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field("", max_length=2000)
+    owner: str = Field("", max_length=200)
+    target_url: str = Field("", max_length=500)
+    repo_path: str = Field("", max_length=500)
+    branch: str = Field("", max_length=120)
+    server_host: str = Field("", max_length=255)
+
+
+def _clean_project(body: ProjectIn) -> dict:
+    d = {k: (v or "").strip() for k, v in body.model_dump().items()}
+    if not re.match(r"^[\w .\-]{1,120}$", d["name"]):
+        raise HTTPException(400, "Nama proyek hanya boleh huruf, angka, spasi, titik, - dan _.")
+    if d["target_url"] and not re.match(r"^https?://[^\s/]+", d["target_url"]):
+        raise HTTPException(400, "URL aplikasi harus diawali http:// atau https://")
+    if d["server_host"] and not re.match(r"^[A-Za-z0-9.\-:]+$", d["server_host"]):
+        raise HTTPException(400, "Host server tidak valid.")
+    if d["branch"] and not re.match(r"^[\w.\-/]+$", d["branch"]):
+        raise HTTPException(400, "Nama cabang tidak valid.")
+    return d
+
+
+@app.post("/api/projects")
+def create_project(body: ProjectIn, request: Request):
+    d = _clean_project(body)
+    if db.get_project(d["name"]):
+        raise HTTPException(409, "Nama proyek sudah dipakai.")
+    pid = db.create_project(d["name"], request.state.user["username"],
+                            **{k: d[k] for k in db.PROJECT_FIELDS})
+    return {"id": pid}
+
+
+@app.put("/api/projects/{project_id}")
+def update_project(project_id: int, body: ProjectIn):
+    d = _clean_project(body)
+    if not db.get_project_by_id(project_id):
+        raise HTTPException(404, "Proyek tidak ditemukan.")
+    other = db.get_project(d["name"])
+    if other and other["id"] != project_id:
+        raise HTTPException(409, "Nama proyek sudah dipakai.")
+    db.update_project(project_id, d["name"], **{k: d[k] for k in db.PROJECT_FIELDS})
+    return {"ok": True}
+
+
+@app.delete("/api/projects/{project_id}")
+def delete_project(project_id: int, request: Request):
+    _require_admin(request)
+    proj = db.get_project_by_id(project_id)
+    if not proj:
+        raise HTTPException(404, "Proyek tidak ditemukan.")
+    if any(s["status"] == "running" for s in db.list_scans(proj["name"])):
+        raise HTTPException(409, "Masih ada scan berjalan di proyek ini.")
+    db.delete_project(project_id)
+    return {"ok": True}
 
 
 @app.get("/api/overview")

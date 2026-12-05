@@ -31,12 +31,11 @@ def vuln_repo(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def client():
+def client(login):
     username = f"u{uuid.uuid4().hex[:10]}"
-    db.upsert_user(username, auth.hash_password(PASSWORD))
+    db.upsert_user(username, auth.hash_password(PASSWORD), is_admin=False)
     c = TestClient(app)
-    r = c.post("/api/login", json={"username": username, "password": PASSWORD})
-    assert r.status_code == 200
+    login(c, username, PASSWORD)
     return c
 
 
@@ -128,3 +127,95 @@ def test_tools_catalog_and_selection(client):
     assert r.status_code == 200
     scan = client.get(f"/api/scans/{r.json()['id']}").json()
     assert scan["options"]["tools"] == {"DAST": ["builtin"]}
+
+
+def test_totp_rfc6238_vector():
+    # RFC 6238 lampiran B (SHA-1), kunci ASCII "12345678901234567890", T=59 -> 94287082 (8 digit) -> 6 digit 287082
+    import base64
+    secret = base64.b32encode(b"12345678901234567890").decode()
+    assert auth.totp_code(secret, 59 // 30) == "287082"
+
+
+def test_login_requires_totp_setup_then_code(login):
+    import time
+    username = f"g{uuid.uuid4().hex[:8]}"
+    db.upsert_user(username, auth.hash_password(PASSWORD), is_admin=False)
+    c = TestClient(app)
+    r = c.post("/api/login", json={"username": username, "password": PASSWORD}).json()
+    assert r["mfa"] == "setup" and r["otpauth"].startswith("otpauth://totp/StarAI:") and "<svg" in r["qr"]
+    assert c.get("/api/me").status_code == 401                       # belum ada sesi sebelum kode benar
+    bad = c.post("/api/login/2fa", json={"pending": r["pending"], "code": "000000"})
+    assert bad.status_code == 401
+    ok = c.post("/api/login/2fa", json={"pending": r["pending"], "code": auth.totp_code(r["secret"], int(time.time() // 30))})
+    assert ok.status_code == 200 and c.get("/api/me").json()["totp"] is True
+    # login berikutnya: langsung minta kode, kode yang sama tidak bisa dipakai ulang
+    c2 = TestClient(app)
+    r2 = c2.post("/api/login", json={"username": username, "password": PASSWORD}).json()
+    assert r2["mfa"] == "verify" and "secret" not in r2
+    replay = c2.post("/api/login/2fa", json={"pending": r2["pending"], "code": auth.totp_code(r["secret"], int(time.time() // 30))})
+    assert replay.status_code == 401
+    login(c2, username, PASSWORD)
+    assert c2.get("/api/me").status_code == 200
+
+
+def test_admin_user_management_and_password_change(login):
+    import time
+    admin = f"a{uuid.uuid4().hex[:8]}"
+    db.upsert_user(admin, auth.hash_password(PASSWORD), is_admin=True)
+    c = TestClient(app)
+    login(c, admin, PASSWORD)
+    new = f"n{uuid.uuid4().hex[:8]}"
+    assert c.post("/api/admin/users", json={"username": new, "password": "pendek"}).status_code == 400
+    assert c.post("/api/admin/users", json={"username": new, "password": "Password-Baru-123"}).status_code == 200
+    assert c.post("/api/admin/users", json={"username": new, "password": "Password-Baru-123"}).status_code == 409
+    users = {u["username"]: u for u in c.get("/api/admin/users").json()}
+    assert users[new]["is_admin"] is False and users[admin]["totp"] is True
+    # user biasa tidak bisa membuka menu admin
+    cu = TestClient(app)
+    login(cu, new, "Password-Baru-123")
+    assert cu.get("/api/admin/users").status_code == 403
+    # ganti password sendiri: butuh password lama + kode autentikator
+    u = db.get_user(new)
+    code = auth.totp_code(u["totp_secret"], int(time.time() // 30) + 1)
+    assert cu.post("/api/me/password", json={"old_password": "salah", "new_password": "Password-Lain-456", "code": code}).status_code == 400
+    assert cu.post("/api/me/password", json={"old_password": "Password-Baru-123", "new_password": "Password-Lain-456",
+                                             "code": code}).status_code == 200
+    assert cu.get("/api/me").status_code == 200                       # sesi sendiri tetap hidup
+    # admin reset 2FA dan password -> sesi user berakhir
+    uid = users[new]["id"]
+    assert c.patch(f"/api/admin/users/{uid}", json={"reset_2fa": True, "password": "Password-Reset-789"}).status_code == 200
+    assert cu.get("/api/me").status_code == 401
+    assert db.get_user(new)["totp_secret"] is None
+    assert c.delete(f"/api/admin/users/{users[admin]['id']}").status_code == 400   # tidak bisa hapus diri sendiri
+    assert c.delete(f"/api/admin/users/{uid}").status_code == 200
+
+
+def test_projects_crud(client, login):
+    name = f"proj-{uuid.uuid4().hex[:6]}"
+    assert client.post("/api/projects", json={"name": "bad/name"}).status_code == 400
+    r = client.post("/api/projects", json={"name": name, "description": "Aplikasi uji", "target_url": "https://app.contoh.id",
+                                           "server_host": "10.0.0.5", "repo_path": "https://github.com/o/r", "branch": "main"})
+    assert r.status_code == 200
+    pid = r.json()["id"]
+    assert client.post("/api/projects", json={"name": name}).status_code == 409
+    p = next(x for x in client.get("/api/projects").json() if x["project"] == name)
+    assert p["id"] == pid and p["target_url"] == "https://app.contoh.id" and p["scans"] == 0
+    renamed = name + "-v2"
+    assert client.put(f"/api/projects/{pid}", json={"name": renamed, "target_url": "ftp://x"}).status_code == 400
+    assert client.put(f"/api/projects/{pid}", json={"name": renamed, "target_url": "https://baru.contoh.id"}).status_code == 200
+    assert any(x["project"] == renamed and x["target_url"] == "https://baru.contoh.id" for x in client.get("/api/projects").json())
+    # hapus hanya admin
+    assert client.delete(f"/api/projects/{pid}").status_code == 403
+    admin = f"a{uuid.uuid4().hex[:8]}"
+    db.upsert_user(admin, auth.hash_password(PASSWORD), is_admin=True)
+    ca = TestClient(app)
+    login(ca, admin, PASSWORD)
+    assert ca.delete(f"/api/projects/{pid}").status_code == 200
+    assert not any(x["project"] == renamed for x in client.get("/api/projects").json())
+
+
+def test_scan_registers_unknown_project(client):
+    name = f"auto-{uuid.uuid4().hex[:6]}"
+    r = client.post("/api/scans", json={"project": name, "modules": ["DAST"], "target_url": "http://127.0.0.1:9/",
+                                        "consent": True, "consent_by": "Penguji"})
+    assert r.status_code == 200 and db.get_project(name)["target_url"] == "http://127.0.0.1:9/"

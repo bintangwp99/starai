@@ -177,7 +177,7 @@ def test_ssh_audit_parses_server_state(monkeypatch):
     assert next(f for f in fs if f.rule_id == "pending-security-updates").severity == "high"  # openssl
 
 
-def test_scan_with_credentials_and_project_overview(target):
+def test_scan_with_credentials_and_project_overview(target, login):
     from fastapi.testclient import TestClient
 
     from starai import auth, db
@@ -186,7 +186,7 @@ def test_scan_with_credentials_and_project_overview(target):
     user = f"u{uuid.uuid4().hex[:8]}"
     db.upsert_user(user, auth.hash_password("rahasia-uji-123"))
     c = TestClient(app)
-    assert c.post("/api/login", json={"username": user, "password": "rahasia-uji-123"}).status_code == 200
+    login(c, user, "rahasia-uji-123")
     project = f"proj-{uuid.uuid4().hex[:6]}"
     bad = c.post("/api/scans", json={"project": project, "target_url": target, "modules": ["Pentest"], "consent": True,
                                      "consent_by": "QA", "web_auth": {"kind": "form", "login_url": "https://lain.example/login",

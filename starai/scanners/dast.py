@@ -402,7 +402,7 @@ def run(target_url: str, log: Log, options: dict | None = None, secrets: dict | 
             findings += extra.nikto_scan(target_url, log, headers, max_minutes=8 if options.get("depth") == "cepat" else 15)
         except Exception as e:  # noqa: BLE001
             log(f"nikto gagal: {e}")
-    if enabled("DAST", "wapiti", options):
+    if enabled("DAST", "wapiti", options) and options.get("depth") != "cepat":
         try:
             log(f"Wapiti: modul {extra.WAPITI_DAST}")
             findings += extra.wapiti_scan(target_url, log, "DAST", extra.WAPITI_DAST, headers)
