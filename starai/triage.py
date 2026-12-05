@@ -1,6 +1,5 @@
-"""Triase temuan dengan Claude: saring false positive, kalibrasi severity, tulis ringkasan.
-
-Tanpa kredensial Anthropic, dipakai triase heuristik sebagai cadangan.
+"""Triase temuan dengan LLM (provider dipilih di .env, lihat llm.py): saring false positive,
+kalibrasi severity, tulis ringkasan. Tanpa AI aktif, dipakai triase heuristik sebagai cadangan.
 """
 from __future__ import annotations
 
@@ -10,8 +9,9 @@ import re
 
 from .models import SEVERITIES, Finding, MODULE_LABEL
 
-MODEL = os.environ.get("STARAI_MODEL", "claude-opus-5-5")
-CHUNK = 60
+from . import llm
+
+CHUNK = 40
 
 SYSTEM = (
     "Anda adalah analis keamanan aplikasi senior yang melakukan triase hasil pemindai otomatis "
@@ -60,37 +60,6 @@ SUMMARY_SCHEMA = {
 }
 
 
-def _client():
-    if os.environ.get("STARAI_AI", "1") == "0":
-        return None
-    try:
-        import anthropic
-    except ImportError:
-        return None
-    try:
-        return anthropic.Anthropic()
-    except Exception:  # noqa: BLE001 - tidak ada kredensial
-        return None
-
-
-def _ask(client, prompt: str, schema: dict) -> dict:
-    resp = client.beta.messages.create(
-        model=MODEL,
-        max_tokens=16000,
-        system=SYSTEM,
-        betas=["server-side-fallback-2026-07-01"],
-        fallbacks="default",
-        output_config={"effort": "high", "format": {"type": "json_schema", "schema": schema}},
-        messages=[{"role": "user", "content": prompt}],
-    )
-    if resp.stop_reason == "refusal":
-        raise RuntimeError("model menolak permintaan triase")
-    if resp.stop_reason == "max_tokens":
-        raise RuntimeError("respons triase terpotong (max_tokens)")
-    text = next(b.text for b in resp.content if b.type == "text")
-    return json.loads(text)
-
-
 # ---------- cadangan heuristik ----------
 TEST_PATH = re.compile(r"(^|/)(tests?|spec|__tests__|examples?|docs?|fixtures?|mocks?)(/|$)|\.(test|spec)\.", re.I)
 
@@ -130,11 +99,12 @@ def triage(findings: list[Finding], log) -> bool:
     """Mengisi status/severity/ai_note/remediation pada tiap temuan. Return True jika memakai AI."""
     if not findings:
         return False
-    client = _client()
-    if client is None:
-        log("Kredensial Anthropic tidak ada: triase heuristik")
+    cfg = llm.config()
+    if cfg is None:
+        log(f"AI tidak aktif ({llm.status().get('reason', '')}): triase heuristik")
         _heuristic(findings)
         return False
+    log(f"Triase AI memakai {cfg['provider']} / {cfg['model']}")
     try:
         for start in range(0, len(findings), CHUNK):
             chunk = findings[start:start + CHUNK]
@@ -144,18 +114,20 @@ def triage(findings: list[Finding], log) -> bool:
                 for i, f in enumerate(chunk)
             ]
             log(f"Triase AI: temuan {start + 1}-{start + len(chunk)} dari {len(findings)}")
-            data = _ask(client, "Triase temuan berikut. Kembalikan satu item untuk setiap idx.\n\n"
-                        + json.dumps(payload, ensure_ascii=False), TRIAGE_SCHEMA)
+            data = llm.ask_json(SYSTEM, "Triase temuan berikut. Kembalikan satu item untuk setiap idx.\n\n"
+                        + json.dumps(payload, ensure_ascii=False), TRIAGE_SCHEMA, cfg)
             for item in data["items"]:
-                i = item["idx"]
+                i = item.get("idx")
+                if not isinstance(i, int) or item.get("severity") not in SEVERITIES:
+                    continue
                 if not (start <= i < start + len(chunk)):
                     continue
                 f = findings[i]
-                f.status = "verified" if item["verdict"] == "true_positive" else "false_positive"
+                f.status = "false_positive" if item.get("verdict") == "false_positive" else "verified"
                 f.severity = item["severity"]
-                f.ai_note = item["reason"]
-                if item["remediation"]:
-                    f.remediation = item["remediation"]
+                f.ai_note = str(item.get("reason", ""))[:1000]
+                if item.get("remediation"):
+                    f.remediation = str(item["remediation"])[:1000]
             for f in chunk:  # item yang terlewat tetap dianggap terverifikasi
                 if f.status == "raw":
                     f.status = "verified"
@@ -167,8 +139,8 @@ def triage(findings: list[Finding], log) -> bool:
 
 
 def summarize(verified: list[Finding], counts: dict, score: int, ctx: dict, use_ai: bool, log) -> dict:
-    client = _client() if use_ai else None
-    if client is None or not verified:
+    cfg = llm.config() if use_ai else None
+    if cfg is None or not verified:
         return _heuristic_summary(verified, counts, score)
     top = sorted(verified, key=lambda f: SEVERITIES.index(f.severity))[:40]
     payload = {
@@ -178,11 +150,13 @@ def summarize(verified: list[Finding], counts: dict, score: int, ctx: dict, use_
     }
     try:
         log("AI menyusun ringkasan eksekutif dan roadmap")
-        return _ask(client,
+        data = llm.ask_json(SYSTEM,
                     "Susun laporan untuk manajemen: executive_summary (3-4 kalimat, sebut jumlah per severity dan skor), "
                     "priorities (tepat 3 tindakan perbaikan paling penting minggu ini, tiap satu kalimat), "
                     "roadmap_quick (1 minggu), roadmap_medium (1 bulan), roadmap_long (kuartal).\n\n"
-                    + json.dumps(payload, ensure_ascii=False), SUMMARY_SCHEMA)
+                    + json.dumps(payload, ensure_ascii=False), SUMMARY_SCHEMA, cfg)
+        data["priorities"] = [str(p) for p in data.get("priorities", [])][:3]
+        return data
     except Exception as e:  # noqa: BLE001
         log(f"Ringkasan AI gagal ({e}); pakai ringkasan heuristik")
         return _heuristic_summary(verified, counts, score)

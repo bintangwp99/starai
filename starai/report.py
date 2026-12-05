@@ -104,7 +104,7 @@ def build_pdf(scan: dict, findings: list[dict]) -> bytes:
          "Standar acuan: OWASP Top 10, OWASP ASVS, PTES, NIST SP 800-115.")
     for m in scan["modules"]:
         para(f"- {MODULE_LABEL[m]}: {TOOLS[m]}")
-    para(("Triase temuan dilakukan oleh model bahasa (Claude) lalu dapat ditinjau penguji."
+    para((f"Triase temuan dilakukan oleh model bahasa ({s.get('ai_engine') or 'LLM'}) lalu dapat ditinjau penguji."
           if s.get("ai_triage") else "Triase temuan dilakukan dengan heuristik (AI tidak aktif)."))
     para(f"Izin pengujian dikonfirmasi oleh {scan.get('consent_by')} pada {scan.get('consent_at')}.", 9)
 

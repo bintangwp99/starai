@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -10,7 +9,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth, db, report, runner
+from . import auth, db, llm, report, runner
 from .models import MODULES, ScanRequest
 from .scanners.base import has_tool
 
@@ -124,9 +123,7 @@ class ScanIn(BaseModel):
 def tools():
     return {
         "external": {t: has_tool(t) for t in ("semgrep", "gitleaks", "trivy", "nuclei", "nmap")},
-        "ai": os.environ.get("STARAI_AI", "1") != "0" and bool(
-            os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN") or os.environ.get("ANTHROPIC_PROFILE")
-            or (Path.home() / ".config" / "anthropic").exists()),
+        "ai": llm.status(),
         "database": "MySQL" if db.IS_MYSQL else "SQLite",
     }
 

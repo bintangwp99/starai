@@ -34,7 +34,7 @@ async function loadTools() {
   const t = await api("/api/tools");
   $("#toolStatus").innerHTML = `<div><b>Mesin pindai</b></div>` +
     Object.entries(t.external).map(([k, v]) => `<div>${k}<span class="${v ? "on" : "off"}">${v ? "aktif" : "bawaan"}</span></div>`).join("") +
-    `<div>Triase AI<span class="${t.ai ? "on" : "off"}">${t.ai ? "Claude" : "heuristik"}</span></div>` +
+    `<div title="${esc(t.ai.active ? t.ai.model : t.ai.reason || "")}">Triase AI<span class="${t.ai.active ? "on" : "off"}">${t.ai.active ? esc(t.ai.provider) : "heuristik"}</span></div>` +
     `<div>Database<span class="on">${t.database}</span></div>`;
 }
 
@@ -165,7 +165,7 @@ function renderReport() {
       ${SEV.map((k) => `<tr><td>${SEV_LABEL[k]}</td><td>${sum.counts[k] || 0}</td><td>${FIX[k]}</td></tr>`).join("")}</table>
     <h2>2. Ruang lingkup & metodologi</h2>
     <p>Pendekatan: <b>${MODE_LABEL[s.mode]}</b>. Ruang lingkup: ${esc(scope.join(", "))}. Modul: ${s.modules.map((m) => MOD_LABEL[m]).join(", ")}.
-       Standar: OWASP Top 10, ASVS, PTES, NIST 800-115. Triase oleh ${sum.ai_triage ? "LLM (Claude)" : "heuristik"}.
+       Standar: OWASP Top 10, ASVS, PTES, NIST 800-115. Triase oleh ${sum.ai_triage ? `LLM (${esc(sum.ai_engine || "AI")})` : "heuristik"}.
        Izin dikonfirmasi oleh ${esc(s.consent_by)}.</p>
     <h2>3. Rincian temuan</h2>
     ${verified.map((f, i) => `<div class="f" style="${sevVar(f.severity)}">

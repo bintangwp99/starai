@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # =========================================================
-# Pasang StarAI di VPS Ubuntu (22.04 / 24.04): nginx + HTTPS, MariaDB + phpMyAdmin, systemd, user deploy CI/CD.
+# Pasang StarAI di VPS Ubuntu (22.04 / 24.04) memakai Docker:
+#   container: app (StarAI) + db (MariaDB) + phpmyadmin (+ ollama opsional)
+#   host     : nginx + HTTPS Let's Encrypt sebagai pintu masuk, user deploy untuk GitHub Actions
 # Aman dijalankan ulang (juga untuk update manual).
 #
 #   curl -fsSL https://raw.githubusercontent.com/bintangwp99/starai/main/pasang-vps.sh -o pasang-starai.sh
@@ -9,18 +11,18 @@
 #
 # Sebelum menjalankan: arahkan DNS subdomain (A record) ke IP VPS ini.
 # Layanan lain (mis. wa-bot) tidak disentuh. Firewall hanya DITAMBAH port 80 & 443.
+# API key AI diisi manual di /opt/starai/.env setelah pemasangan.
 # =========================================================
 set -euo pipefail
 
 REPO="https://github.com/bintangwp99/starai.git"
 FOLDER="/opt/starai"
-PENGGUNA="starai"
 DEPLOY_USER="starai-deploy"
 PORT=8800
 KONF="/etc/starai/pasang.conf"
 KREDENSIAL="/root/starai-kredensial.txt"
 KUNCI_BARU=0
-[ "${1:-}" = "--kunci-baru" ] && KUNCI_BARU=1
+if [ "${1:-}" = "--kunci-baru" ]; then KUNCI_BARU=1; fi
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "❌ Jalankan dengan sudo:  sudo bash pasang-starai.sh"
@@ -31,131 +33,76 @@ acak() { openssl rand -hex "${1:-16}"; }
 
 # ---------- 0. Konfigurasi tersimpan ----------
 mkdir -p /etc/starai && chmod 700 /etc/starai
-[ -f "$KONF" ] && . "$KONF"
-if [ -z "${DOMAIN:-}" ]; then
+DOMAIN=""; EMAIL=""; PMA_PATH=""
+# shellcheck disable=SC1090
+if [ -f "$KONF" ]; then . "$KONF"; fi
+if [ -z "$DOMAIN" ]; then
   DOMAIN="$(tanya 'Subdomain untuk StarAI (mis. starai.domainanda.com): ')"
-  EMAIL="$(tanya 'Email untuk sertifikat Let'"'"'s Encrypt: ')"
+  EMAIL="$(tanya "Email untuk sertifikat Let's Encrypt: ")"
 fi
 [[ "$DOMAIN" =~ ^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || { echo "❌ Domain tidak valid: $DOMAIN"; exit 1; }
 PMA_PATH="${PMA_PATH:-pma-$(acak 5)}"
-cat > "$KONF" <<EOF
-DOMAIN=$DOMAIN
-EMAIL=$EMAIL
-PMA_PATH=$PMA_PATH
-EOF
+printf 'DOMAIN=%s\nEMAIL=%s\nPMA_PATH=%s\n' "$DOMAIN" "$EMAIL" "$PMA_PATH" > "$KONF"
 chmod 600 "$KONF"
 
-echo "==> 1/9 Paket sistem"
+echo "==> 1/8 Paket sistem & Docker"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
-apt-get install -y git curl ca-certificates openssl python3 python3-venv python3-pip nmap \
-  nginx mariadb-server certbot php-fpm php-mysql php-mbstring php-zip php-gd php-curl php-xml
+apt-get install -y git curl ca-certificates openssl nginx certbot
+if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; then
+  apt-get install -y docker.io docker-compose-v2 || { curl -fsSL https://get.docker.com | sh; }
+fi
+systemctl enable --now docker >/dev/null
+docker compose version
 timedatectl set-timezone Asia/Jakarta || true
 
-echo "==> 2/9 phpMyAdmin"
-if ! dpkg -s phpmyadmin >/dev/null 2>&1; then
-  echo "phpmyadmin phpmyadmin/dbconfig-install boolean false" | debconf-set-selections
-  echo "phpmyadmin phpmyadmin/reconfigure-webserver multiselect" | debconf-set-selections
-  apt-get install -y --no-install-recommends phpmyadmin
+# Bersihkan pemasangan versi lama (non-container) jika ada
+if systemctl list-unit-files starai.service >/dev/null 2>&1 && [ -f /etc/systemd/system/starai.service ]; then
+  echo "Menghentikan layanan StarAI versi lama (non-container)"
+  systemctl disable --now starai || true
+  rm -f /etc/systemd/system/starai.service
+  systemctl daemon-reload
 fi
-# Pastikan Apache (jika ikut terpasang) tidak merebut port 80
-systemctl disable --now apache2 >/dev/null 2>&1 || true
-PHP_SOCK="$(ls /run/php/php*-fpm.sock 2>/dev/null | sort -V | tail -1)"
-[ -n "$PHP_SOCK" ] || { echo "❌ Socket php-fpm tidak ditemukan"; exit 1; }
 
-echo "==> 3/9 Kode StarAI"
-id -u "$PENGGUNA" >/dev/null 2>&1 || useradd --system --create-home --shell /usr/sbin/nologin "$PENGGUNA"
+echo "==> 2/8 Kode StarAI"
 if [ -d "$FOLDER/.git" ]; then
-  chown -R "$PENGGUNA":"$PENGGUNA" "$FOLDER"
-  sudo -u "$PENGGUNA" git -C "$FOLDER" fetch --depth 1 origin main
-  sudo -u "$PENGGUNA" git -C "$FOLDER" reset --hard origin/main
+  chown -R root:root "$FOLDER"
+  git -C "$FOLDER" fetch --depth 1 origin main
+  git -C "$FOLDER" reset --hard origin/main
 else
   git clone --depth 1 "$REPO" "$FOLDER"
-  chown -R "$PENGGUNA":"$PENGGUNA" "$FOLDER"
 fi
-[ -x "$FOLDER/.venv/bin/python" ] || sudo -u "$PENGGUNA" python3 -m venv "$FOLDER/.venv"
-sudo -u "$PENGGUNA" "$FOLDER/.venv/bin/pip" install -q --upgrade pip
-sudo -u "$PENGGUNA" "$FOLDER/.venv/bin/pip" install -q -r "$FOLDER/requirements.txt"
-sudo -u "$PENGGUNA" "$FOLDER/.venv/bin/pip" install -q semgrep || echo "⚠️  Semgrep gagal dipasang, SAST memakai aturan bawaan."
+cd "$FOLDER"
 
-echo "==> 4/9 Database MariaDB"
-systemctl enable --now mariadb >/dev/null
-touch "$FOLDER/.env"
-env_get() { grep -E "^$1=" "$FOLDER/.env" | head -1 | cut -d= -f2- || true; }
-env_set() { if grep -qE "^$1=" "$FOLDER/.env"; then sed -i "s#^$1=.*#$1=$2#" "$FOLDER/.env"; else echo "$1=$2" >> "$FOLDER/.env"; fi; }
-DB_URL="$(env_get STARAI_DB_URL)"
-if [ -z "$DB_URL" ]; then
-  DB_PW="$(acak 20)"
-  mysql <<SQL
-CREATE DATABASE IF NOT EXISTS starai CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-CREATE USER IF NOT EXISTS 'starai'@'localhost' IDENTIFIED BY '$DB_PW';
-CREATE USER IF NOT EXISTS 'starai'@'127.0.0.1' IDENTIFIED BY '$DB_PW';
-ALTER USER 'starai'@'localhost' IDENTIFIED BY '$DB_PW';
-ALTER USER 'starai'@'127.0.0.1' IDENTIFIED BY '$DB_PW';
-GRANT ALL PRIVILEGES ON starai.* TO 'starai'@'localhost';
-GRANT ALL PRIVILEGES ON starai.* TO 'starai'@'127.0.0.1';
-FLUSH PRIVILEGES;
-SQL
-  env_set STARAI_DB_URL "mysql://starai:$DB_PW@127.0.0.1:3306/starai"
-  {
-    echo "phpMyAdmin login MySQL  : user starai / password $DB_PW"
-  } >> "$KREDENSIAL"
-  unset DB_PW
-fi
+echo "==> 3/8 File .env"
+[ -f .env ] || cp .env.example .env
+env_get() { grep -E "^$1=" .env | head -1 | cut -d= -f2- || true; }
+env_set() { if grep -qE "^$1=" .env; then sed -i "s#^$1=.*#$1=$2#" .env; else echo "$1=$2" >> .env; fi; }
+[ -n "$(env_get DB_PASSWORD)" ] || env_set DB_PASSWORD "$(acak 20)"
+[ -n "$(env_get DB_ROOT_PASSWORD)" ] || env_set DB_ROOT_PASSWORD "$(acak 24)"
+env_set PMA_ABSOLUTE_URI "https://$DOMAIN/$PMA_PATH/"
 env_set STARAI_COOKIE_SECURE 1
-[ -n "$(env_get STARAI_MODEL)" ] || env_set STARAI_MODEL claude-opus-5-5
-if [ -z "$(env_get ANTHROPIC_API_KEY)" ] && [ ! -f /etc/starai/ai-ditanya ]; then
-  echo
-  echo "Tempel ANTHROPIC API KEY untuk triase AI (Enter untuk lewati; bisa diisi nanti di $FOLDER/.env)."
-  read -r -s -p "API key: " KUNCI < /dev/tty || KUNCI=""
-  echo
-  [ -n "$KUNCI" ] && env_set ANTHROPIC_API_KEY "$KUNCI"
-  unset KUNCI
-  touch /etc/starai/ai-ditanya
-fi
-chown "$PENGGUNA":"$PENGGUNA" "$FOLDER/.env"
-chmod 600 "$FOLDER/.env"
+chmod 600 .env
 touch "$KREDENSIAL" && chmod 600 "$KREDENSIAL"
+grep -q "phpMyAdmin login MySQL" "$KREDENSIAL" || \
+  echo "phpMyAdmin login MySQL  : user starai / password $(env_get DB_PASSWORD)   (root: $(env_get DB_ROOT_PASSWORD))" >> "$KREDENSIAL"
 
-echo "==> 5/9 Layanan systemd"
-cat > /etc/systemd/system/starai.service <<EOF
-[Unit]
-Description=StarAI - Platform Keamanan Aplikasi
-After=network-online.target mariadb.service
-Wants=network-online.target
-Requires=mariadb.service
+echo "==> 4/8 Build & jalankan container (pertama kali bisa beberapa menit)"
+docker compose up -d --build --remove-orphans
+for _ in $(seq 1 60); do
+  curl -fs "http://127.0.0.1:$PORT/healthz" >/dev/null && break
+  sleep 2
+done
+curl -fs "http://127.0.0.1:$PORT/healthz" >/dev/null || { docker compose logs --tail 50 app; echo "❌ Aplikasi tidak menyala"; exit 1; }
 
-[Service]
-User=$PENGGUNA
-WorkingDirectory=$FOLDER
-EnvironmentFile=$FOLDER/.env
-Environment=PATH=$FOLDER/.venv/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=$FOLDER/.venv/bin/uvicorn starai.main:app --host 127.0.0.1 --port $PORT --proxy-headers --forwarded-allow-ips 127.0.0.1
-Restart=always
-RestartSec=5
-MemoryMax=1G
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=full
-
-[Install]
-WantedBy=multi-user.target
-EOF
-systemctl daemon-reload
-systemctl enable starai >/dev/null
-systemctl restart starai
-
-echo "==> 6/9 Akun admin StarAI"
-JUMLAH="$(cd "$FOLDER" && sudo -u "$PENGGUNA" env $(grep -v '^#' .env | xargs) .venv/bin/python -m starai.admin jumlah-user)"
-if [ "$JUMLAH" = "0" ]; then
+echo "==> 5/8 Akun admin StarAI"
+if [ "$(docker compose exec -T app python -m starai.admin jumlah-user | tr -d '\r')" = "0" ]; then
   ADMIN="$(tanya 'Username admin StarAI: ')"
   echo "Password admin (minimal 10 karakter, tidak tampil di layar):"
-  until (cd "$FOLDER" && sudo -u "$PENGGUNA" env $(grep -v '^#' .env | xargs) .venv/bin/python -m starai.admin buat-user "$ADMIN" < /dev/tty); do
-    echo "Coba lagi."
-  done
+  until docker compose exec app python -m starai.admin buat-user "$ADMIN" < /dev/tty; do echo "Coba lagi."; done
 fi
 
-echo "==> 7/9 nginx + HTTPS ($DOMAIN)"
+echo "==> 6/8 nginx + HTTPS ($DOMAIN)"
 echo 'limit_req_zone $binary_remote_addr zone=starai_login:10m rate=10r/m;' > /etc/nginx/conf.d/starai-ratelimit.conf
 cat > /etc/nginx/snippets/starai-proxy.conf <<'EOF'
 proxy_set_header Host $host;
@@ -173,6 +120,8 @@ fi
 chown root:www-data /etc/nginx/starai-pma.htpasswd && chmod 640 /etc/nginx/starai-pma.htpasswd
 mkdir -p /var/www/certbot
 SITE=/etc/nginx/sites-available/starai
+UFW_AKTIF=0
+if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then UFW_AKTIF=1; fi
 if [ ! -f "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" ]; then
   IP_VPS="$(curl -4 -fs https://api.ipify.org || true)"
   IP_DNS="$(getent ahostsv4 "$DOMAIN" | awk 'NR==1{print $1}' || true)"
@@ -190,36 +139,35 @@ server {
 EOF
   ln -sf "$SITE" /etc/nginx/sites-enabled/starai
   nginx -t && systemctl reload nginx
-  command -v ufw >/dev/null && ufw status | grep -q "Status: active" && ufw allow 80/tcp >/dev/null
+  if [ "$UFW_AKTIF" = "1" ]; then ufw allow 80/tcp >/dev/null; fi
   certbot certonly --webroot -w /var/www/certbot -d "$DOMAIN" --email "$EMAIL" --agree-tos -n \
     --deploy-hook "systemctl reload nginx"
 fi
-sed -e "s#__DOMAIN__#$DOMAIN#g" -e "s#__PMA_PATH__#$PMA_PATH#g" -e "s#__PHP_SOCK__#$PHP_SOCK#g" \
-  "$FOLDER/deploy/nginx-starai.conf" > "$SITE"
+sed -e "s#__DOMAIN__#$DOMAIN#g" -e "s#__PMA_PATH__#$PMA_PATH#g" "$FOLDER/deploy/nginx-starai.conf" > "$SITE"
 ln -sf "$SITE" /etc/nginx/sites-enabled/starai
 nginx -t
 systemctl enable nginx >/dev/null
 systemctl reload nginx || systemctl restart nginx
 
-echo "==> 8/9 Firewall & fail2ban"
-if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
+echo "==> 7/8 Firewall & fail2ban"
+if [ "$UFW_AKTIF" = "1" ]; then
   ufw allow 80/tcp >/dev/null
   ufw allow 443/tcp >/dev/null
-  echo "ufw: port 80 & 443 dibuka (SSH tetap)."
+  echo "ufw: port 80 & 443 dibuka (SSH tetap). Port container hanya di 127.0.0.1."
 fi
 if command -v fail2ban-client >/dev/null; then
   cat > /etc/fail2ban/jail.d/starai-nginx.local <<'EOF'
 [nginx-http-auth]
-enabled = true
-port    = http,https
-logpath = /var/log/nginx/error.log
+enabled  = true
+port     = http,https
+logpath  = /var/log/nginx/error.log
 maxretry = 5
 bantime  = 1h
 EOF
   systemctl restart fail2ban || true
 fi
 
-echo "==> 9/9 User deploy untuk GitHub Actions"
+echo "==> 8/8 User deploy untuk GitHub Actions"
 install -m 755 -o root -g root "$FOLDER/deploy/starai-deploy.sh" /usr/local/sbin/starai-deploy
 id -u "$DEPLOY_USER" >/dev/null 2>&1 || useradd --create-home --shell /bin/bash "$DEPLOY_USER"
 passwd -l "$DEPLOY_USER" >/dev/null
@@ -229,6 +177,7 @@ visudo -cf /etc/sudoers.d/starai-deploy >/dev/null
 AK="/home/$DEPLOY_USER/.ssh/authorized_keys"
 install -d -m 700 -o "$DEPLOY_USER" -g "$DEPLOY_USER" "/home/$DEPLOY_USER/.ssh"
 TAMPIL_KUNCI=0
+TMPK=""
 if [ "$KUNCI_BARU" = "1" ] || ! grep -q "starai-deploy-key" "$AK" 2>/dev/null; then
   TMPK="$(mktemp -d)"
   ssh-keygen -t ed25519 -N "" -C "starai-deploy-key" -f "$TMPK/k" -q
@@ -244,12 +193,12 @@ if sshd -T 2>/dev/null | grep -qiE '^allowusers|^allowgroups'; then
   echo "⚠️  sshd memakai AllowUsers/AllowGroups: tambahkan '$DEPLOY_USER' agar GitHub Actions bisa masuk."
 fi
 
-sleep 2
 echo
-if curl -fs "http://127.0.0.1:$PORT/healthz" >/dev/null; then echo "✅ StarAI menyala: https://$DOMAIN"; else echo "⚠️  Cek log: sudo journalctl -u starai -n 50"; fi
+echo "✅ StarAI menyala: https://$DOMAIN"
 echo "   phpMyAdmin : https://$DOMAIN/$PMA_PATH/"
 echo "   Kredensial : sudo cat $KREDENSIAL"
-echo "   Log        : sudo journalctl -u starai -f"
+echo "   Isi AI     : sudo nano $FOLDER/.env   lalu   cd $FOLDER && sudo docker compose up -d"
+echo "   Log        : cd $FOLDER && sudo docker compose logs -f app"
 if [ "$TAMPIL_KUNCI" = "1" ]; then
   echo
   echo "================ ISI DI GITHUB (sekali saja) ================"

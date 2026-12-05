@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 import threading
 
-from . import db, triage
+from . import db, llm, triage
 from .models import SEVERITIES, Finding, ScanRequest
 from .scanners import dast, pentest, sast, va
 
@@ -36,6 +36,7 @@ def _run(scan_id: int, req: ScanRequest) -> None:
         log(f"Total {len(raw)} temuan mentah")
 
         used_ai = triage.triage(raw, log)
+        cfg = llm.config()
         verified = [f for f in raw if f.status == "verified"]
         counts = {s: sum(1 for f in verified if f.severity == s) for s in SEVERITIES}
         score = risk_score(verified)
@@ -50,6 +51,7 @@ def _run(scan_id: int, req: ScanRequest) -> None:
             "risk_label": risk_label(score),
             "previous_score": prev,
             "ai_triage": used_ai,
+            "ai_engine": f"{cfg['provider']} / {cfg['model']}" if used_ai and cfg else "",
         })
         db.save_findings(scan_id, raw)
         db.finish_scan(scan_id, "done", score, summary)

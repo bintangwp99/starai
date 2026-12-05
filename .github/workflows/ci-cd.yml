@@ -50,9 +50,36 @@ jobs:
           STARAI_DB_URL: ${{ matrix.db == 'mysql' && 'mysql://starai:starai@127.0.0.1:3306/starai_test' || '' }}
         run: python -m pytest -q
 
+  docker:
+    name: Uji container
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Siapkan .env uji
+        run: |
+          cp .env.example .env
+          sed -i -e 's/^DB_PASSWORD=.*/DB_PASSWORD=uji-db-123/' -e 's/^DB_ROOT_PASSWORD=.*/DB_ROOT_PASSWORD=uji-root-123/' -e 's/^WITH_SEMGREP=.*/WITH_SEMGREP=0/' -e 's/^STARAI_AI_PROVIDER=.*/STARAI_AI_PROVIDER=none/' .env
+          docker compose config --quiet
+      - name: Build & jalankan
+        run: docker compose up -d --build
+      - name: Cek kesehatan
+        run: |
+          for i in $(seq 1 60); do curl -fs http://127.0.0.1:8800/healthz && break; sleep 2; done
+          curl -fsS http://127.0.0.1:8800/healthz
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8800/api/scans)" = "401"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8081/)" = "200"
+          test "$(docker compose exec -T app python -m starai.admin jumlah-user | tr -d '[:space:]')" = "0"
+          docker compose exec -T app nmap --version | head -1
+      - name: Log jika gagal
+        if: failure()
+        run: docker compose logs --tail 100
+      - name: Matikan
+        if: always()
+        run: docker compose down -v
+
   deploy:
     name: Deploy ke VPS
-    needs: test
+    needs: [test, docker]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment:

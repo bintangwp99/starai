@@ -4,33 +4,38 @@
 set -euo pipefail
 
 FOLDER="/opt/starai"
-PENGGUNA="starai"
 PORT=8800
+cd "$FOLDER"
+
+sehat() {
+  for _ in $(seq 1 60); do
+    curl -fs "http://127.0.0.1:$PORT/healthz" >/dev/null && return 0
+    sleep 2
+  done
+  return 1
+}
 
 echo "==> Ambil kode terbaru"
-sudo -u "$PENGGUNA" git -C "$FOLDER" fetch --depth 1 origin main
-SEBELUM="$(sudo -u "$PENGGUNA" git -C "$FOLDER" rev-parse HEAD)"
-sudo -u "$PENGGUNA" git -C "$FOLDER" reset --hard origin/main
-SESUDAH="$(sudo -u "$PENGGUNA" git -C "$FOLDER" rev-parse HEAD)"
+git fetch --depth 1 origin main
+SEBELUM="$(git rev-parse HEAD)"
+git reset --hard origin/main
+SESUDAH="$(git rev-parse HEAD)"
 echo "    $SEBELUM -> $SESUDAH"
 
-echo "==> Dependensi"
-sudo -u "$PENGGUNA" "$FOLDER/.venv/bin/pip" install -q -r "$FOLDER/requirements.txt"
+echo "==> Build & jalankan container"
+docker compose build app
+docker compose up -d --remove-orphans
 
-echo "==> Restart layanan"
-systemctl restart starai
+if sehat; then
+  docker image prune -f >/dev/null || true
+  echo "✅ Deploy $SESUDAH berhasil"
+  exit 0
+fi
 
-for i in $(seq 1 20); do
-  if curl -fs "http://127.0.0.1:$PORT/healthz" >/dev/null; then
-    echo "✅ Deploy $SESUDAH berhasil"
-    exit 0
-  fi
-  sleep 1
-done
-
-echo "❌ Layanan tidak sehat setelah deploy, kembali ke $SEBELUM"
-sudo -u "$PENGGUNA" git -C "$FOLDER" reset --hard "$SEBELUM"
-sudo -u "$PENGGUNA" "$FOLDER/.venv/bin/pip" install -q -r "$FOLDER/requirements.txt"
-systemctl restart starai
-journalctl -u starai -n 30 --no-pager || true
+echo "❌ Aplikasi tidak sehat setelah deploy, kembali ke $SEBELUM"
+docker compose logs --tail 40 app || true
+git reset --hard "$SEBELUM"
+docker compose build app
+docker compose up -d --remove-orphans
+sehat && echo "Rollback ke $SEBELUM berhasil" || echo "Rollback juga gagal, cek: docker compose logs app"
 exit 1

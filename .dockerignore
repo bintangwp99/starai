@@ -1,0 +1,13 @@
+.git
+.github
+.venv
+data
+tests
+deploy
+*.md
+.env
+.env.*
+__pycache__
+*.pyc
+run.bat
+pasang-vps.sh
