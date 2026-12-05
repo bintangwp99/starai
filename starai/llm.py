@@ -75,10 +75,24 @@ def _provider_cfg(provider: str, model: str) -> dict | None:
     if p.get("key") and not key:
         return None
     default_provider = _env("STARAI_AI_PROVIDER").lower()
-    base = ((os.environ.get("STARAI_AI_BASE_URL", "").strip() if provider == default_provider else "")
-            or (os.environ.get(p["base_env"], "").strip() if p.get("base_env") else "")
+    base = ((_valid_url(_env("STARAI_AI_BASE_URL")) if provider == default_provider else "")
+            or (_valid_url(_env(p["base_env"])) if p.get("base_env") else "")
             or p.get("base", "")).rstrip("/")
     return {"provider": provider, "model": model, "key": key, "base": base}
+
+
+def _valid_url(value: str) -> str:
+    """Base URL override hanya dipakai bila berupa URL http(s) lengkap; nilai lain (komentar, key, kosong) diabaikan."""
+    value = value.split()[0] if value.split() else ""
+    return value if re.match(r"^https?://[^\s/]+", value) else ""
+
+
+def base_url_warning() -> str:
+    raw = _env("STARAI_AI_BASE_URL")
+    if raw and not _valid_url(raw):
+        return ("STARAI_AI_BASE_URL di .env bukan URL (harus diawali https://) sehingga diabaikan. "
+                "Kosongkan saja baris itu bila memakai OpenRouter.")
+    return ""
 
 
 def _split_entry(entry: str, default_provider: str) -> tuple[str, str]:
@@ -171,7 +185,10 @@ def status() -> dict:
     c = chain(expand_free=False)
     if c:
         names = [f"{x['provider']}:{x['model']}" for x in c]
-        return {"active": True, "provider": c[0]["provider"], "model": ", ".join(names)}
+        out = {"active": True, "provider": c[0]["provider"], "model": ", ".join(names)}
+        if base_url_warning():
+            out["warning"] = base_url_warning()
+        return out
     provider = (os.environ.get("STARAI_AI_PROVIDER", "") or "none").strip().lower()
     if os.environ.get("STARAI_AI", "1") == "0" or provider == "none":
         reason = "AI dimatikan (STARAI_AI_PROVIDER=none)"
@@ -188,7 +205,7 @@ def status() -> dict:
 def diagnose(transport=None, limit: int = 4) -> dict:
     """Uji koneksi ke model-model teratas di rantai (mengabaikan cooldown). Dipakai tombol 'Tes AI'."""
     st = status()
-    result: dict = {"status": st, "key": None, "models": []}
+    result: dict = {"status": st, "key": None, "models": [], "warning": base_url_warning()}
     key = _env("OPENROUTER_API_KEY")
     if key:
         try:

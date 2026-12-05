@@ -1,7 +1,6 @@
 """SAST: Semgrep + Gitleaks + Trivy jika terpasang, ditambah aturan bawaan berbasis regex."""
 from __future__ import annotations
 
-import base64
 import json
 import os
 import re
@@ -183,6 +182,12 @@ def trivy_fs_scan(root: Path, log: Log) -> list[Finding]:
 
 
 GIT_URL = re.compile(r"^https://[A-Za-z0-9.\-]+/[\w.\-/]+$")
+ASKPASS = """#!/bin/sh
+case "$1" in
+  Username*) printf '%s\\n' "$STARAI_GIT_USER" ;;
+  *) printf '%s\\n' "$STARAI_GIT_TOKEN" ;;
+esac
+"""
 
 
 def _rel(root: Path, path: str) -> str:
@@ -193,47 +198,116 @@ def _rel(root: Path, path: str) -> str:
         return p.as_posix()
 
 
-def run(repo_path: str, log: Log, options: dict | None = None, secrets: dict | None = None) -> list[Finding]:
-    secrets = secrets or {}
-    if GIT_URL.match(repo_path):
-        # Clone dangkal ke folder sementara, lalu dihapus setelah scan. Token (repo privat) dikirim lewat header, tidak di URL.
-        token = (secrets.get("git_token") or "").strip()
-        args = ["git"]
+def _clean_token(token: str) -> str:
+    token = (token or "").strip().strip('"').strip("'").strip()
+    for prefix in ("token ", "Bearer ", "bearer "):
+        if token.startswith(prefix):
+            token = token[len(prefix):].strip()
+    return token
+
+
+def github_diagnose(repo_url: str, token: str, branch: str = "") -> str:
+    """Pesan penyebab yang jelas bila clone repo GitHub gagal (token salah, tanpa akses, cabang tidak ada)."""
+    m = re.match(r"^https://github\.com/([^/]+)/([^/]+?)(?:\.git)?/?$", repo_url)
+    if not m:
+        return ""
+    import httpx  # noqa: PLC0415
+    owner, repo = m.groups()
+    hdr = {"Accept": "application/vnd.github+json", "User-Agent": "starai-scanner"}
+    if token:
+        hdr["Authorization"] = f"Bearer {token}"
+    try:
+        with httpx.Client(timeout=15, headers=hdr) as c:
+            r = c.get(f"https://api.github.com/repos/{owner}/{repo}")
+            if r.status_code == 401:
+                return "GitHub menolak token (401): token salah, kedaluwarsa, atau terpotong saat disalin. Buat token baru."
+            if r.status_code in (403, 404):
+                if not token:
+                    return "Repo tidak ditemukan atau privat. Isi token Git di form SAST."
+                u = c.get("https://api.github.com/user")
+                who = u.json().get("login", "?") if u.status_code == 200 else "?"
+                return (f"Token valid (akun {who}) tetapi tidak punya akses ke {owner}/{repo}. Fine-grained token: pilih Resource owner "
+                        f"'{owner}', Repository access 'Only select repositories' -> {repo}, izin Contents: Read-only. "
+                        "Classic token: centang scope 'repo'. Bila repo milik organisasi, token juga harus disetujui (SSO/approval) oleh organisasi.")
+            if r.status_code == 200 and branch:
+                b = c.get(f"https://api.github.com/repos/{owner}/{repo}/branches/{branch}")
+                if b.status_code == 404:
+                    return f"Cabang '{branch}' tidak ada di {owner}/{repo} (default: {r.json().get('default_branch')})."
+            if r.status_code == 200:
+                return "Repo dapat diakses lewat API; periksa juga izin token untuk git clone (Contents: Read)."
+    except Exception as e:  # noqa: BLE001
+        return f"Tidak bisa menghubungi api.github.com ({e})"
+    return ""
+
+
+def clone_repo(repo_url: str, dest: str, token: str, branch: str, log: Log) -> bool:
+    """Clone dangkal. Token dikirim lewat GIT_ASKPASS (tidak di URL, tidak di argumen proses, tidak di log)."""
+    env = {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never", "GIT_CONFIG_NOSYSTEM": "1"}
+    with tempfile.TemporaryDirectory(prefix="starai-askpass-") as ap:
+        args = ["git", "-c", "credential.helper=", "-c", "core.askPass="]
         if token:
-            user = "x-access-token" if "github" in repo_path else "oauth2"
-            basic = base64.b64encode(f"{user}:{token}".encode()).decode()
-            args += ["-c", f"http.extraHeader=Authorization: Basic {basic}"]
-        branch = (options or {}).get("branch", "").strip()
+            script = Path(ap) / "askpass.sh"
+            script.write_text(ASKPASS, encoding="utf-8")
+            script.chmod(0o700)
+            env.update({"GIT_ASKPASS": str(script), "STARAI_GIT_TOKEN": token,
+                        "STARAI_GIT_USER": "x-access-token" if "github" in repo_url else "oauth2"})
+            args = ["git", "-c", "credential.helper=", "-c", f"core.askPass={script}"]
+        clone = args + ["clone", "--depth", "1", "--quiet", "--single-branch"] + (["--branch", branch] if branch else []) + ["--", repo_url, dest]
+        code, _, err = run_tool(clone, timeout=600, env=env)
+    if code == 0:
+        return True
+    err = err.replace(token, "****") if token else err
+    log(f"Clone gagal: {err.strip()[:300]}")
+    hint = github_diagnose(repo_url, token, branch) if "github.com" in repo_url else ""
+    log("SAST dilewati: " + (hint or "periksa URL repo, cabang, dan token Git (repo privat)."))
+    return False
+
+
+def run(repo_path: str, log: Log, options: dict | None = None, secrets: dict | None = None) -> list[Finding]:
+    secrets, options = secrets or {}, options or {}
+    repo_path = repo_path.strip()
+    if repo_path.startswith("https://") and not GIT_URL.match(repo_path.rstrip("/")):
+        log("SAST dilewati: URL repo tidak valid (contoh: https://github.com/user/repo)")
+        return []
+    if GIT_URL.match(repo_path.rstrip("/")):
+        repo_path = repo_path.rstrip("/")
+        token = _clean_token(secrets.get("git_token", ""))
+        branch = (options.get("branch") or "").strip()
         with tempfile.TemporaryDirectory(prefix="starai-") as tmp:
             log(f"Meng-clone {repo_path}{' (repo privat, pakai token)' if token else ''}{f' cabang {branch}' if branch else ''}")
-            clone = args + ["clone", "--depth", "1", "--quiet"] + (["--branch", branch] if branch else []) + ["--", repo_path, tmp]
-            code, _, err = run_tool(clone, timeout=600, env={"GIT_TERMINAL_PROMPT": "0"})
-            if code != 0:
-                if token:
-                    err = err.replace(token, "****")
-                log(f"SAST dilewati: clone gagal ({err.strip()[:200]}). Repo privat? Isi token Git di form SAST.")
+            if not clone_repo(repo_path, tmp, token, branch, log):
                 return []
-            return _scan_dir(Path(tmp), log)
+            return _scan_dir(Path(tmp), log, options)
     root = Path(repo_path).expanduser()
     if not root.is_dir():
         log(f"SAST dilewati: folder repo tidak ditemukan ({repo_path})")
         return []
-    return _scan_dir(root, log)
+    return _scan_dir(root, log, options)
 
 
-def _scan_dir(root: Path, log: Log) -> list[Finding]:
+def _scan_dir(root: Path, log: Log, options: dict | None = None) -> list[Finding]:
+    from . import extra  # noqa: PLC0415
+    from .catalog import enabled  # noqa: PLC0415
+    n_files = sum(1 for _ in _iter_files(root))
+    log(f"Repo siap: {n_files} berkas teks/kode akan dianalisis")
     findings: list[Finding] = []
-    external = [("semgrep", semgrep_scan), ("gitleaks", gitleaks_scan), ("trivy", trivy_fs_scan)]
+    external = [("semgrep", semgrep_scan), ("gitleaks", gitleaks_scan), ("trivy", trivy_fs_scan),
+                ("osv-scanner", extra.osv_scan), ("bandit", extra.bandit_scan)]
     used = []
     for name, fn in external:
-        if has_tool(name):
-            try:
-                findings += fn(root, log)
-                used.append(name)
-            except Exception as e:  # noqa: BLE001 - satu tool gagal tidak boleh menghentikan scan
-                log(f"{name} gagal: {e}")
-        else:
-            log(f"{name} tidak terpasang, dilewati")
-    if "semgrep" not in used or "gitleaks" not in used:
+        if not enabled("SAST", name, options):
+            log(f"{name}: {'tidak dipilih' if has_tool(name) else 'tidak terpasang'}, dilewati")
+            continue
+        if name == "bandit" and not any(root.rglob("*.py")):
+            log("bandit dilewati: tidak ada berkas Python")
+            continue
+        try:
+            log(f"Menjalankan {name}…")
+            findings += fn(root, log)
+            used.append(name)
+        except Exception as e:  # noqa: BLE001 - satu tool gagal tidak boleh menghentikan scan
+            log(f"{name} gagal: {e}")
+    if enabled("SAST", "builtin", options) or not ({"semgrep", "gitleaks"} & set(used)):
         findings += builtin_scan(root, log)
+    log(f"SAST selesai: alat dipakai {', '.join(used + ['bawaan']) if used else 'bawaan'}")
     return findings

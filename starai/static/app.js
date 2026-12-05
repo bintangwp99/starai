@@ -52,8 +52,22 @@ document.addEventListener("click", (e) => {
 window.addEventListener("hashchange", () => { const [v, a] = location.hash.slice(1).split("/"); show(v, a); });
 
 // =============== status tool ===============
+function renderToolChecks() {
+  const cat = state.tools?.catalog || {};
+  $$("form.scanform").forEach((form) => {
+    const m = form.dataset.module, box = $("[data-tools]", form);
+    if (!box || !cat[m] || box.dataset.ready) return;
+    box.dataset.ready = "1";
+    box.innerHTML = cat[m].map((t) => `<label class="toolchk ${t.installed ? "" : "na"}" title="${esc(t.desc)}">
+        <input type="checkbox" name="tool" value="${esc(t.key)}" ${t.default ? "checked" : ""} ${t.installed ? "" : "disabled"}>
+        <span><b>${esc(t.label)}</b>${t.installed ? "" : ` <em>belum terpasang</em>`}<small>${esc(t.desc)}</small></span></label>`).join("");
+    const count = () => { $("[data-toolcount]", form).textContent = `(${$$("input:checked", box).length} dipilih)`; };
+    box.addEventListener("change", count); count();
+  });
+}
 async function loadTools() {
   const t = state.tools = await api("/api/tools");
+  renderToolChecks();
   $("#toolStatus").innerHTML = `<div>Mesin pindai</div>` +
     Object.entries(t.external).map(([k, v]) => `<div title="${v ? "Terpasang" : "Tidak terpasang, memakai pemeriksaan bawaan"}">${k}<span class="${v ? "on" : "off"}">${v ? "online" : "bawaan"}</span></div>`).join("") +
     `<div title="${esc(t.ai.active ? t.ai.model : t.ai.reason || "")}" data-goto="system" class="clickable">Triase AI<span class="${t.ai.active ? "on" : "bad"}">${t.ai.active ? esc(t.ai.provider) : "off"}</span></div>` +
@@ -265,7 +279,9 @@ function buildModuleViews() {
         <h3>1. Target</h3>
         <label>Nama proyek<input name="project" required list="projectList" placeholder="starjastip"></label>
         ${ui.fields}
-        <h3>2. Izin pengujian</h3>
+        <h3>2. Alat pemindai <span class="muted small" data-toolcount></span></h3>
+        <div class="toolgrid" data-tools><p class="muted small">Memuat daftar alat…</p></div>
+        <h3>3. Izin pengujian</h3>
         <label>Nama penanggung jawab<input name="consent_by" placeholder="Nama lengkap"></label>
         <label class="chk consent"><input type="checkbox" name="consent"> Saya pemilik aset ini atau memegang izin tertulis untuk mengujinya.</label>
         <div class="row-between"><p class="muted" data-hint>Centang izin lalu jalankan.</p><button type="submit" class="primary" disabled>Jalankan ${ui.title}</button></div>
@@ -300,6 +316,8 @@ async function submitScan(m, form, sec) {
     mode: g("mode") || (m === "SAST" ? "whitebox" : "blackbox"), depth: g("depth") || "standar",
     pentest_level: g("pentest_level") || "aman", branch: g("branch"), git_token: g("git_token"),
   };
+  if ($("[data-tools] input", form)) body.tools = { [m]: $$("[data-tools] input[name=tool]:checked", form).map((i) => i.value) };
+  if (body.tools && !body.tools[m].length) { $("[data-err]", sec).textContent = "Pilih minimal satu alat pemindai."; return; }
   const kind = g("auth_kind");
   if (kind && kind !== "none") {
     body.web_auth = { kind, value: g("auth_value"), header_name: g("header_name"), username: g("auth_user"), password: fd.get("auth_pass") || "",
@@ -418,6 +436,9 @@ async function renderHistory() {
 const TOOL_INFO = {
   semgrep: "SAST: aturan keamanan kode (OWASP)", gitleaks: "SAST: deteksi secret/kredensial", trivy: "SAST: CVE dependensi & miskonfigurasi IaC",
   nuclei: "DAST/VA/Pentest: ribuan template kerentanan", nmap: "VA: port, versi layanan, NSE vulners/TLS/SSH",
+  "osv-scanner": "SAST: CVE dependensi dari OSV.dev", bandit: "SAST: keamanan kode Python", nikto: "DAST: pengecekan web server",
+  wapiti: "DAST/Pentest: pemindai aplikasi web (pasif & aktif)", testssl: "VA: audit TLS lengkap", "ssh-audit": "VA: algoritma & CVE SSH",
+  sqlmap: "Pentest: konfirmasi SQL injection", dalfox: "Pentest: pemindai XSS",
 };
 async function renderSystem() {
   await loadTools();
@@ -426,7 +447,7 @@ async function renderSystem() {
     Object.entries(t.external).map(([k, v]) => `<tr><td><b>${k}</b></td><td class="muted">${TOOL_INFO[k]}</td><td><span class="pill ${v ? "" : "amber"}">${v ? "online" : "bawaan"}</span></td></tr>`).join("") +
     `<tr><td><b>audit SSH</b></td><td class="muted">VA: audit server terautentikasi</td><td><span class="pill ${t.ssh_audit ? "" : "amber"}">${t.ssh_audit ? "online" : "off"}</span></td></tr></tbody>`;
   $("#sysAi").innerHTML = t.ai.active
-    ? `<p><span class="pill">aktif</span> provider <b>${esc(t.ai.provider)}</b></p><p class="muted small">Rantai model: ${esc(t.ai.model)}</p>`
+    ? `<p><span class="pill">aktif</span> provider <b>${esc(t.ai.provider)}</b></p><p class="muted small">Rantai model: ${esc(t.ai.model)}</p>${t.ai.warning ? `<div class="ai-err">⚠ ${esc(t.ai.warning)}</div>` : ""}`
     : `<p><span class="pill red">tidak aktif</span></p><div class="ai-err">${esc(t.ai.reason || "")}</div>`;
 }
 $("#aiTestBtn").onclick = async () => {
@@ -439,6 +460,7 @@ $("#aiTestBtn").onclick = async () => {
       ? `<p>✔ API key OpenRouter valid${r.key.free_tier ? " (free tier: ±50 request/hari tanpa kredit, 20/menit)" : ""}${r.key.limit_remaining != null ? `, sisa limit ${r.key.limit_remaining}` : ""}.</p>`
       : `<div class="ai-err">✘ ${esc(r.key.error)}</div>`;
     if (!r.status.active) html += `<div class="ai-err">✘ ${esc(r.status.reason)}</div>`;
+    if (r.warning) html += `<div class="ai-err">⚠ ${esc(r.warning)}</div>`;
     html += r.models.length ? `<table class="tbl"><thead><tr><th>Model</th><th>Hasil</th><th>Waktu</th></tr></thead><tbody>${r.models.map((m) =>
       `<tr><td class="loc">${esc(m.model)}</td><td>${m.ok ? `<span class="pill">OK</span>` : `<span class="pill red">gagal</span> <span class="small">${esc(m.error)}</span>`}</td><td>${m.seconds}s</td></tr>`).join("")}</tbody></table>` : "";
     const cd = Object.entries(r.cooldown || {});

@@ -7,6 +7,7 @@ services:
       args:
         WITH_SEMGREP: "${WITH_SEMGREP:-1}"
         WITH_NUCLEI_TEMPLATES: "${WITH_NUCLEI_TEMPLATES:-1}"
+        WITH_WAPITI: "${WITH_WAPITI:-1}"
     image: starai-app:latest
     restart: unless-stopped
     env_file: .env

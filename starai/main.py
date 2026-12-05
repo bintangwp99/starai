@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from . import auth, db, llm, report, runner
 from .models import MODULES, ScanRequest
+from .scanners import catalog
 from .scanners.base import has_tool
 from .scanners.web import AuthConfig
 
@@ -122,8 +123,10 @@ def tools():
     except ImportError:
         ssh = False
     return {
-        "external": {t: has_tool(t) for t in ("semgrep", "gitleaks", "trivy", "nuclei", "nmap")},
+        "external": {t: has_tool(t) for t in ("semgrep", "gitleaks", "trivy", "osv-scanner", "bandit", "nuclei", "nikto",
+                                               "wapiti", "nmap", "testssl", "ssh-audit", "sqlmap", "dalfox")},
         "ssh_audit": ssh,
+        "catalog": catalog.catalog(),
         "ai": llm.status(),
         "database": "MySQL" if db.IS_MYSQL else "SQLite",
     }
@@ -169,6 +172,7 @@ class ScanIn(BaseModel):
     web_auth: WebAuthIn | None = None
     ssh: SshIn | None = None
     git_token: str = Field("", max_length=500)
+    tools: dict[str, list[str]] | None = None
 
 
 @app.post("/api/scans")
@@ -225,6 +229,8 @@ def create_scan(body: ScanIn, request: Request):
         infos.append("Token Git untuk repositori privat")
     options = {"depth": body.depth, "pentest_level": body.pentest_level, "branch": body.branch.strip(),
                "auth_info": "; ".join(infos)}
+    if body.tools is not None:
+        options["tools"] = {m: [k for k in v if k in catalog.keys(m)] for m, v in body.tools.items() if m in mods}
     req = ScanRequest(project=body.project.strip(), target_url=url, repo_path=body.repo_path.strip(), server_host=host,
                       modules=mods, mode=body.mode, consent_by=body.consent_by.strip(), options=options, secrets=secrets)
     return {"id": runner.start(req, created_by=request.state.user["username"])}
@@ -280,9 +286,8 @@ def set_finding_status(finding_id: int, body: FindingStatusIn, request: Request)
     return {"ok": True}
 
 
-def _pdf_response(pdf: bytes, name: str) -> Response:
-    safe = re.sub(r"[^A-Za-z0-9.-]+", "_", name)
-    return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{safe}.pdf"'})
+def _pdf_response(pdf: bytes, filename: str) -> Response:
+    return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
 @app.get("/api/scans/{scan_id}/report.pdf")
@@ -290,7 +295,7 @@ def get_report(scan_id: int):
     scan = db.get_scan(scan_id)
     if not scan or scan["status"] != "done":
         raise HTTPException(404, "Laporan belum tersedia")
-    return _pdf_response(report.build_pdf(scan, db.get_findings(scan_id)), f"StarAI_{scan['project']}_{scan_id}")
+    return _pdf_response(report.build_pdf(scan, db.get_findings(scan_id)), report.report_filename(scan["project"], scan["modules"]))
 
 
 # ---------- proyek (gabungan hasil terbaru per modul) ----------
@@ -313,7 +318,8 @@ def project_report(project: str):
     ov = runner.overview(project)
     if not ov:
         raise HTTPException(404, "Belum ada scan selesai untuk proyek ini")
-    return _pdf_response(report.build_report(report.context_from_overview(ov)), f"StarAI_{project}_lengkap")
+    ctx = report.context_from_overview(ov)
+    return _pdf_response(report.build_report(ctx), report.report_filename(ctx["project"], ctx["modules"]))
 
 
 @app.get("/")

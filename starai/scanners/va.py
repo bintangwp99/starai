@@ -20,7 +20,9 @@ import httpx
 
 from ..kb import cvss_severity
 from ..models import Finding
-from .base import Log, has_tool, run_tool
+from . import extra
+from .base import Log, has_tool, run_tool  # noqa: F401
+from .catalog import enabled
 from .web import DELAY, AuthConfig, new_client, parse_html
 
 TOP_PORTS = [21, 22, 23, 25, 53, 80, 110, 111, 135, 139, 143, 443, 445, 465, 587, 993, 995, 1433, 1521, 2049, 2375, 2376,
@@ -371,17 +373,35 @@ def run(server_host: str, log: Log, options: dict | None = None, secrets: dict |
     if host:
         if not server_host.strip():
             log(f"VA server: host diambil dari URL aplikasi ({host})")
-        if has_tool("nmap"):
+        if enabled("VA", "nmap", options):
             try:
                 findings += nmap_scan(host, depth, log)
             except Exception as e:  # noqa: BLE001
                 log(f"nmap gagal ({e}), pakai pemindai bawaan")
                 findings += builtin_scan(host, log)
-        else:
-            log("nmap tidak terpasang, pakai pemindai port bawaan")
+        elif enabled("VA", "builtin", options):
+            log("nmap tidak dipakai, pakai pemindai port bawaan")
             findings += builtin_scan(host, log)
+        ssh_port = int((secrets.get("ssh") or {}).get("port") or 22)
+        if enabled("VA", "ssh-audit", options):
+            if _probe(host, ssh_port):
+                try:
+                    log(f"ssh-audit: algoritma & CVE SSH di {host}:{ssh_port}")
+                    findings += extra.ssh_audit_scan(host, ssh_port, log)
+                except Exception as e:  # noqa: BLE001
+                    log(f"ssh-audit gagal: {e}")
+            else:
+                log(f"ssh-audit dilewati: port SSH {ssh_port} tertutup")
+        if enabled("VA", "testssl", options):
+            tls_host, tls_port = (urlparse(target_url).hostname, urlparse(target_url).port or 443)                 if target_url.startswith("https://") else (host, 443)
+            if _probe(tls_host, tls_port):
+                try:
+                    log(f"testssl.sh: audit TLS {tls_host}:{tls_port} (2-6 menit)")
+                    findings += extra.testssl_scan(tls_host, tls_port, log)
+                except Exception as e:  # noqa: BLE001
+                    log(f"testssl.sh gagal: {e}")
         ssh = secrets.get("ssh") or {}
-        if ssh.get("username"):
+        if ssh.get("username") and enabled("VA", "ssh_audit", options):
             from .hostaudit import audit  # noqa: PLC0415
             try:
                 findings += audit(host, ssh, log)
@@ -393,10 +413,11 @@ def run(server_host: str, log: Log, options: dict | None = None, secrets: dict |
     # --- aplikasi ---
     if target_url:
         u = urlparse(target_url)
-        if u.scheme == "https":
-            findings += tls_checks(u.hostname, u.port or 443, log)
-        findings += app_checks(target_url, log, AuthConfig.from_dict(secrets.get("web")))
-        if has_tool("nuclei"):
+        if enabled("VA", "builtin", options):
+            if u.scheme == "https":
+                findings += tls_checks(u.hostname, u.port or 443, log)
+            findings += app_checks(target_url, log, AuthConfig.from_dict(secrets.get("web")))
+        if enabled("VA", "nuclei", options):
             from .dast import nuclei_scan  # noqa: PLC0415
             try:
                 log("Nuclei: template CVE / EOL / KEV terhadap aplikasi")
@@ -404,7 +425,7 @@ def run(server_host: str, log: Log, options: dict | None = None, secrets: dict |
                                         else ["-tags", "kev,eol"], timeout=3000)
             except Exception as e:  # noqa: BLE001
                 log(f"nuclei gagal: {e}")
-    if host and not target_url:
+    if host and not target_url and enabled("VA", "builtin", options):
         for p in (443,):
             findings += tls_checks(host, p, log) if _probe(host, p) else []
     return findings

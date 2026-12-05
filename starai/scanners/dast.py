@@ -15,7 +15,8 @@ from urllib.parse import urljoin, urlparse
 import httpx
 
 from ..models import Finding, norm_severity
-from .base import Log, has_tool, run_tool
+from .base import Log, has_tool, run_tool  # noqa: F401
+from .catalog import enabled
 from .web import DELAY, UA, AuthConfig, SiteMap, crawl, login, new_client, redact
 
 __all__ = ["run", "UA", "DELAY", "nuclei_scan"]
@@ -375,24 +376,38 @@ def run(target_url: str, log: Log, options: dict | None = None, secrets: dict | 
             if not sm.pages:
                 log("DAST: target tidak dapat dihubungi")
                 return []
-            findings += header_checks(sm, auth, log)
-            findings += cors_check(sm, client, log)
-            findings += sensitive_files(sm.base, client, log)
-            findings += content_checks(sm, client, auth, log)
+            if enabled("DAST", "builtin", options):
+                findings += header_checks(sm, auth, log)
+                findings += cors_check(sm, client, log)
+                findings += sensitive_files(sm.base, client, log)
+                findings += content_checks(sm, client, auth, log)
+            else:
+                log("Pemeriksaan bawaan tidak dipilih, dilewati")
             headers = _auth_headers(client)
             urls = list(dict.fromkeys([target_url] + [p.url for p in sm.pages if p.status < 400 and "html" in p.ctype]))[:40]
     except httpx.HTTPError as e:
         log(f"DAST: target tidak dapat dihubungi ({e})")
         return findings
-    if has_tool("nuclei"):
+    from . import extra  # noqa: PLC0415
+    if enabled("DAST", "nuclei", options):
         try:
             log(f"Nuclei: template misconfig/exposure/xss/takeover pada {len(urls)} URL")
             findings += nuclei_scan(urls, log, "DAST", ["-etags", "cve,dos,fuzz,intrusive,brute-force,osint", "-type", "http"],
                                     headers, auth)
         except Exception as e:  # noqa: BLE001
             log(f"nuclei gagal: {e}")
-    else:
-        log("nuclei tidak terpasang, hanya pemeriksaan bawaan")
+    if enabled("DAST", "nikto", options):
+        try:
+            log("Nikto: pengecekan web server (tanpa uji DoS, maks 15 menit)")
+            findings += extra.nikto_scan(target_url, log, headers, max_minutes=8 if options.get("depth") == "cepat" else 15)
+        except Exception as e:  # noqa: BLE001
+            log(f"nikto gagal: {e}")
+    if enabled("DAST", "wapiti", options):
+        try:
+            log(f"Wapiti: modul {extra.WAPITI_DAST}")
+            findings += extra.wapiti_scan(target_url, log, "DAST", extra.WAPITI_DAST, headers)
+        except Exception as e:  # noqa: BLE001
+            log(f"wapiti gagal: {e}")
     for f in findings:
         f.evidence = redact(f.evidence, auth)
     return findings

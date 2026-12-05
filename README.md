@@ -27,10 +27,10 @@ Setiap modul punya menu sendiri dengan form, kredensial, log langsung, dan riway
 
 | Menu | Yang diuji | Mesin |
 |---|---|---|
-| **SAST** | Pola kode berbahaya, secret bocor, dependensi ber-CVE, miskonfigurasi IaC/Dockerfile. Repo publik, repo privat (token Git, cabang opsional), atau folder di server. | Semgrep, Gitleaks, Trivy fs, aturan bawaan |
-| **DAST** | Crawler (link, form, sitemap/robots, endpoint API di bundle JavaScript untuk SPA), lalu di setiap halaman: header keamanan, CSP/HSTS, cookie, CORS (uji pantulan Origin), ±40 berkas sensitif (.env, .git, backup SQL, actuator, phpinfo), listing direktori, kebocoran stack trace, mixed content, source map, metode HTTP, CSRF, redirect HTTP→HTTPS, security.txt | Crawler StarAI, Nuclei (tanpa template CVE) |
-| **VA** (aplikasi + server) | **Server**: port dan versi layanan, CVE dari versi (NSE vulners), protokol/cipher TLS, sertifikat, algoritma SSH, FTP anonim, SMB signing, Redis/MongoDB/Memcached tanpa auth. **Audit SSH opsional** (baca-saja): OS EOL, update keamanan tertunda, reboot tertunda, sshd (root login, password auth), layanan DB di 0.0.0.0, firewall, fail2ban, auto-update, akun UID 0. **Aplikasi**: sertifikat & TLS 1.0/1.1, versi web server/PHP, library JS usang (jQuery, Bootstrap, AngularJS, lodash, moment, dll.) | Nmap + NSE, Nuclei `cve,eol,kev`, paramiko, pemeriksaan bawaan |
-| **Pentest** | Setiap parameter URL/form dan endpoint API: SQLi (error, boolean, time-based), XSS reflected, SSTI, path traversal/LFI, command injection (echo), open redirect, CRLF; kontrol akses (halaman di balik login dicoba tanpa login), API tanpa autentikasi/bocor PII, GraphQL introspection, JWT (alg none, exp), brute-force protection login | Mesin pentest StarAI, Nuclei `-dast` (level standar) |
+| **SAST** | Pola kode berbahaya, secret bocor, dependensi ber-CVE, miskonfigurasi IaC/Dockerfile. Repo publik, repo privat (token Git, cabang opsional), atau folder di server. | Semgrep, Gitleaks, Trivy fs, OSV-Scanner, Bandit, aturan bawaan |
+| **DAST** | Crawler (link, form, sitemap/robots, endpoint API di bundle JavaScript untuk SPA), lalu di setiap halaman: header keamanan, CSP/HSTS, cookie, CORS (uji pantulan Origin), ±40 berkas sensitif (.env, .git, backup SQL, actuator, phpinfo), listing direktori, kebocoran stack trace, mixed content, source map, metode HTTP, CSRF, redirect HTTP→HTTPS, security.txt | Crawler StarAI, Nuclei (tanpa template CVE), Nikto, Wapiti (pasif) |
+| **VA** (aplikasi + server) | **Server**: port dan versi layanan, CVE dari versi (NSE vulners), protokol/cipher TLS, sertifikat, algoritma SSH, FTP anonim, SMB signing, Redis/MongoDB/Memcached tanpa auth. **Audit SSH opsional** (baca-saja): OS EOL, update keamanan tertunda, reboot tertunda, sshd (root login, password auth), layanan DB di 0.0.0.0, firewall, fail2ban, auto-update, akun UID 0. **Aplikasi**: sertifikat & TLS 1.0/1.1, versi web server/PHP, library JS usang (jQuery, Bootstrap, AngularJS, lodash, moment, dll.) | Nmap + NSE, testssl.sh, ssh-audit, Nuclei `cve,eol,kev`, paramiko, pemeriksaan bawaan |
+| **Pentest** | Setiap parameter URL/form dan endpoint API: SQLi (error, boolean, time-based), XSS reflected, SSTI, path traversal/LFI, command injection (echo), open redirect, CRLF; kontrol akses (halaman di balik login dicoba tanpa login), API tanpa autentikasi/bocor PII, GraphQL introspection, JWT (alg none, exp), brute-force protection login | Mesin pentest StarAI, sqlmap (risk 1), Dalfox, Wapiti (aktif), Nuclei `-dast` (level standar) |
 
 Level pentest: **aman** (parameter URL saja) atau **standar** (+form POST, time-based SQLi, command injection, uji brute force 8x dengan username acak, Nuclei fuzzing). Semua payload non-destruktif.
 
@@ -39,6 +39,26 @@ Level pentest: **aman** (parameter URL saja) atau **standar** (+form POST, time-
 DAST dan Pentest mendukung: form login HTML (token CSRF diisi otomatis), login API JSON (token dari respons dipakai sebagai Bearer, cocok untuk SPA), cookie sesi, Bearer/JWT, header kustom, dan HTTP Basic. VA mendukung SSH (password atau private key). SAST mendukung token Git untuk repo privat.
 
 Kredensial **hanya ada di memori selama scan**. Database hanya menyimpan deskripsinya (mis. "Login form sebagai 'tester'"), dan nilai rahasia disensor dari bukti dan log. Gunakan akun uji, bukan akun admin produksi.
+
+### Pilihan alat
+
+Setiap menu modul punya daftar **Alat pemindai** berupa checkbox. Alat yang belum terpasang tampil abu-abu, dan pilihan default sudah disesuaikan (Wapiti tidak dicentang karena lama). Alat yang dipakai dicatat di log scan.
+
+| Alat | Modul | Catatan |
+|---|---|---|
+| Semgrep, Gitleaks, Trivy | SAST | aturan kode, secret, CVE dependensi + IaC |
+| OSV-Scanner | SAST | CVE dependensi dari OSV.dev, lengkap dengan versi perbaikan |
+| Bandit | SAST | khusus kode Python (otomatis dilewati bila tidak ada berkas .py) |
+| Nuclei | DAST / VA / Pentest | template misconfig, CVE/EOL/KEV, fuzzing |
+| Nikto | DAST | pengecekan web server, tanpa uji DoS, maks 15 menit |
+| Wapiti | DAST (pasif) / Pentest (aktif) | modul backup/htaccess/CSRF, atau sql/xss/exec/file/redirect/crlf. Modul yang menghubungi server pihak ketiga (ssrf, xxe, log4shell) tidak dipakai |
+| Nmap + NSE | VA | port, versi, vulners, TLS, SSH |
+| testssl.sh | VA | audit TLS lengkap (Heartbleed, ROBOT, POODLE, cipher lemah) |
+| ssh-audit | VA | algoritma SSH lemah dan CVE OpenSSH |
+| sqlmap | Pentest | konfirmasi SQLi, `--risk 1`, tanpa dump data |
+| Dalfox | Pentest | XSS reflected/DOM terverifikasi |
+
+Nama berkas laporan mengikuti modul: `StarAI_DAST_namaproyek.pdf`, `StarAI_Pentest_namaproyek.pdf`, dan untuk laporan gabungan `StarAI_SAST-DAST-VA-Pentest_namaproyek.pdf`.
 
 ## Alur
 
@@ -77,11 +97,20 @@ starai/
 - Logika bisnis kompleks (IDOR antar-akun, alur pembayaran) tetap butuh pentest manual.
 - Scan berjalan di thread di dalam container app. Untuk beban besar, gunakan antrean (Celery/RQ) dan worker terpisah.
 
+### SAST gagal clone repo privat?
+
+Log SAST sekarang menyebut penyebabnya (dicek lewat API GitHub). Yang paling sering:
+- **Fine-grained token**: Resource owner harus pemilik repo, Repository access "Only select repositories" berisi repo tersebut, dan izin **Contents: Read-only**.
+- **Classic token**: centang scope `repo`.
+- Repo milik organisasi: token harus disetujui organisasi (SSO / approval fine-grained token).
+- Cabang yang diisi tidak ada. Kosongkan field cabang untuk memakai cabang default.
+
 ### AI tidak jalan?
 
 Buka menu **Sistem & AI** lalu klik **Tes koneksi AI**. Penyebab yang paling sering:
 - `.env` diubah tetapi container tidak dibuat ulang. Jalankan `sudo docker compose up -d`, karena `restart` tidak membaca ulang `.env`.
 - Model gratis OpenRouter ditolak dengan pesan "data policy". Izinkan endpoint gratis di https://openrouter.ai/settings/privacy.
+- Log berisi `Request URL is missing an 'http://' or 'https://' protocol`: baris `STARAI_AI_BASE_URL` di `.env` berisi nilai yang bukan URL. Kosongkan baris itu (OpenRouter tidak memerlukannya). Versi baru mengabaikan nilai yang tidak valid dan menampilkan peringatan di menu Sistem & AI.
 - Kuota harian akun gratis habis (±50 request/hari tanpa kredit). StarAI otomatis pindah model; tambah kredit atau isi provider cadangan (mis. `auto-free,gemini:...`).
 
 ## Deploy ke VPS (Docker + nginx + HTTPS)

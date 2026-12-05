@@ -9,7 +9,6 @@ from __future__ import annotations
 from datetime import datetime
 
 from fpdf import FPDF
-from fpdf.errors import FPDFException
 from fpdf.fonts import FontFace
 
 from .models import FIX_DAYS, MODULE_LABEL, MODULES, SEV_LABEL, SEVERITIES
@@ -26,27 +25,49 @@ SEV_DEF = {
     "info": "Informasi untuk konteks; tidak langsung dapat dieksploitasi.",
 }
 PREFIX = {"SAST": "SAS", "DAST": "DAS", "VA": "VA", "Pentest": "PEN"}
+# Judul sampul per modul: (judul pendek, judul sampul baris 1, baris 2)
+TITLES = {
+    "SAST": ("Laporan SAST", "Laporan SAST", "Static Application Security Testing"),
+    "DAST": ("Laporan DAST", "Laporan DAST", "Dynamic Application Security Testing"),
+    "VA": ("Laporan VA", "Laporan Vulnerability Assessment", "Aplikasi & Server"),
+    "Pentest": ("Laporan Pentest", "Laporan Penetration Testing", "Aplikasi Web & API"),
+}
+
+
+def report_title(modules: list[str]) -> tuple[str, str, str]:
+    if len(modules) == 1 and modules[0] in TITLES:
+        return TITLES[modules[0]]
+    return ("Laporan Uji Keamanan", "Laporan Uji Keamanan",
+            " + ".join(m for m in MODULES if m in modules) if modules else "Aplikasi & Infrastruktur")
+
+
+def report_filename(project: str, modules: list[str]) -> str:
+    """Contoh: StarAI_DAST_starjastip.pdf, StarAI_SAST-DAST-VA-Pentest_starjastip.pdf"""
+    import re  # noqa: PLC0415
+    kind = "-".join(m for m in MODULES if m in modules) or "Laporan"
+    name = re.sub(r"[^A-Za-z0-9.-]+", "_", project).strip("_") or "aplikasi"
+    return f"StarAI_{kind}_{name}.pdf"
 METHOD = {
     "SAST": ("Static Application Security Testing (whitebox)",
              "Analisis kode sumber tanpa menjalankan aplikasi: pola kode berbahaya (injeksi, eval, kripto lemah), secret/kredensial "
              "yang tersimpan di repositori, dependensi pihak ketiga dengan CVE, dan miskonfigurasi IaC/Dockerfile.",
-             "Semgrep (aturan komunitas OWASP), Gitleaks, Trivy fs, aturan bawaan StarAI"),
+             "Semgrep (aturan komunitas OWASP), Gitleaks, Trivy fs, OSV-Scanner, Bandit, aturan bawaan StarAI"),
     "DAST": ("Dynamic Application Security Testing (blackbox/greybox)",
              "Penjelajahan aplikasi yang berjalan (opsional dengan login), lalu pemeriksaan konfigurasi keamanan HTTP di setiap halaman: "
              "header keamanan, cookie, CORS, HTTPS/HSTS, berkas sensitif yang terekspos, listing direktori, kebocoran error, "
              "source map, metode HTTP, token CSRF, dan template Nuclei (misconfiguration, exposure, takeover).",
-             "Crawler StarAI, OWASP Nuclei, pemeriksaan HTTP bawaan"),
+             "Crawler StarAI, OWASP Nuclei, Nikto, Wapiti, pemeriksaan HTTP bawaan"),
     "VA": ("Vulnerability Assessment aplikasi & server",
            "Pemetaan port dan layanan (Nmap -sV), pencocokan versi layanan ke basis data CVE (NSE vulners), konfigurasi TLS & sertifikat, "
            "algoritma SSH, layanan tanpa autentikasi (Redis/MongoDB/Memcached), komponen web dan library JavaScript usang, template "
            "Nuclei CVE/EOL/KEV, serta audit terautentikasi via SSH (OS EOL, patch tertunda, konfigurasi SSH, firewall) bila kredensial diberikan.",
-           "Nmap + NSE, Nuclei, audit SSH StarAI, pemeriksaan TLS bawaan"),
+           "Nmap + NSE, testssl.sh, ssh-audit, Nuclei, audit SSH StarAI, pemeriksaan TLS bawaan"),
     "Pentest": ("Penetration testing terpandu (PTES / OWASP WSTG)",
                 "Uji aktif terkontrol pada setiap titik input yang ditemukan (parameter URL, form, endpoint API dari JavaScript): "
                 "SQL injection (error, boolean, time-based), XSS reflected, SSTI, path traversal, command injection, open redirect, "
                 "CRLF injection, kontrol akses (akses halaman terproteksi tanpa login), paparan API tanpa autentikasi, GraphQL "
                 "introspection, analisis JWT, dan perlindungan brute force login. Payload non-destruktif.",
-                "Mesin pentest StarAI, Nuclei mode DAST (fuzzing)"),
+                "Mesin pentest StarAI, sqlmap, Dalfox, Wapiti, Nuclei mode DAST (fuzzing)"),
 }
 
 
@@ -83,7 +104,7 @@ class _PDF(FPDF):
         if self.page_no() > 1:
             self.set_font("Helvetica", "", 8)
             self.set_text_color(120)
-            self.cell(0, 6, _t(f"StarAI | Laporan Uji Keamanan | {self.project} | {self.doc_id} | RAHASIA"), align="R")
+            self.cell(0, 6, _t(f"StarAI | {self.title_short} | {self.project} | {self.doc_id} | RAHASIA"), align="R")
             self.ln(8)
 
     def footer(self):
@@ -144,25 +165,35 @@ def build_pdf(scan: dict, findings: list[dict]) -> bytes:
     return build_report(context_from_scan(scan, findings))
 
 
+TOC_TOP, TOC_BOTTOM = 26, 297 - 20
+TOC_H = {0: 6.5, 1: 5.6}
+
+
+def _toc_layout(entries: list[tuple[int, str, int]]) -> list[list[tuple[int, str, int]]]:
+    """Bagi entri daftar isi per halaman (judul 'Daftar Isi' 22 mm di halaman pertama)."""
+    pages, cur, y = [], [], TOC_TOP + 22
+    for e in entries:
+        h = TOC_H[e[0]]
+        if y + h > TOC_BOTTOM:
+            pages.append(cur)
+            cur, y = [], TOC_TOP + 10
+        cur.append(e)
+        y += h
+    pages.append(cur)
+    return pages
+
+
 def build_report(ctx: dict) -> bytes:
-    """Daftar isi dirender terakhir oleh fpdf2 dan harus tepat N halaman: coba perkiraan, sesuaikan bila meleset."""
-    n_verified = sum(1 for f in ctx["findings"] if f["status"] == "verified")
-    entries = 21 + n_verified
-    pages = 1 if entries <= 38 else 1 + -(-(entries - 38) // 44)
-    for _ in range(4):
-        try:
-            return _build(ctx, pages)
-        except FPDFException as e:
-            if "too many" in str(e):
-                pages += 1
-            elif "too few" in str(e) and pages > 1:
-                pages -= 1
-            else:
-                raise
-    return _build(ctx, pages)
+    """Dua tahap: tahap 1 mencatat halaman setiap bagian, tahap 2 menulis daftar isi dengan nomor halaman yang pasti.
+
+    Tidak memakai insert_toc_placeholder fpdf2 karena perilakunya berubah antar versi (halaman kosong / judul terpotong).
+    """
+    sections: list[tuple[int, str, int]] = []
+    _build(ctx, None, sections)
+    return _build(ctx, _toc_layout(sections), [])
 
 
-def _build(ctx: dict, toc_pages: int) -> bytes:
+def _build(ctx: dict, toc: list | None, sections: list) -> bytes:
     s = ctx["summary"] or {}
     counts = s.get("counts", {})
     findings = ctx["findings"]
@@ -176,15 +207,18 @@ def _build(ctx: dict, toc_pages: int) -> bytes:
 
     pdf = _PDF(format="A4")
     pdf.project, pdf.doc_id = ctx["project"], ctx["doc_id"]
+    t_short, t_line1, t_line2 = report_title(ctx["modules"])
+    pdf.title_short = t_short
     pdf.alias_nb_pages()
     pdf.set_auto_page_break(True, margin=16)
     pdf.set_margins(18, 16, 18)
-    pdf.set_title(_t(f"Laporan Uji Keamanan - {ctx['project']}"))
+    pdf.set_title(_t(f"{t_short} - {ctx['project']}"))
     pdf.set_author("StarAI")
     W = pdf.epw
 
     def h1(text):
         pdf.start_section(_t(text), level=0)
+        sections.append((0, _t(text), pdf.page_no()))
         pdf.set_font("Helvetica", "B", 16); pdf.set_text_color(15, 30, 45); pdf.multi_cell(0, 9, _t(text))
         pdf.set_draw_color(15, 30, 45); pdf.set_line_width(0.6); pdf.line(pdf.l_margin, pdf.get_y(), pdf.l_margin + W, pdf.get_y())
         pdf.ln(3)
@@ -192,6 +226,7 @@ def _build(ctx: dict, toc_pages: int) -> bytes:
     def h2(text, toc=True):
         if toc:
             pdf.start_section(_t(text), level=1)
+            sections.append((1, _t(text), pdf.page_no()))
         pdf.ln(2); pdf.set_font("Helvetica", "B", 12); pdf.set_text_color(15, 30, 45); pdf.multi_cell(0, 7, _t(text)); pdf.ln(1)
 
     def para(text, size=10, style=""):
@@ -223,7 +258,9 @@ def _build(ctx: dict, toc_pages: int) -> bytes:
     pdf.set_fill_color(57, 255, 159); pdf.rect(0, 0, 6, 297, "F")
     pdf.set_xy(22, 40); pdf.set_font("Courier", "B", 14); pdf.set_text_color(57, 255, 159); pdf.cell(0, 8, "* STARAI // SECURITY OPS")
     pdf.set_xy(22, 70); pdf.set_font("Helvetica", "B", 30); pdf.set_text_color(255)
-    pdf.multi_cell(170, 13, "Laporan Uji Keamanan\nAplikasi & Infrastruktur", new_x="LEFT")
+    pdf.multi_cell(170, 13, _t(t_line1), new_x="LEFT")
+    pdf.set_x(22); pdf.set_font("Helvetica", "B", 20); pdf.set_text_color(200, 215, 225)
+    pdf.multi_cell(170, 10, _t(t_line2), new_x="LEFT")
     pdf.set_x(22); pdf.set_font("Helvetica", "", 15); pdf.set_text_color(34, 211, 238); pdf.multi_cell(170, 9, _t(ctx["project"]), new_x="LEFT")
     pdf.ln(10)
     rows = [("Nomor dokumen", ctx["doc_id"]), ("Tanggal", _tanggal(ctx["date"])), ("Versi", "1.0"),
@@ -239,21 +276,39 @@ def _build(ctx: dict, toc_pages: int) -> bytes:
                                  "bertanggung jawab atas aset yang diuji. Pengujian dilakukan atas izin pemilik aset."), new_x="LEFT")
 
     # ===== daftar isi =====
-    pdf.add_page()
-
-    def render_toc(p, outline):
-        p.set_font("Helvetica", "B", 16); p.set_text_color(15, 30, 45); p.cell(0, 10, "Daftar Isi"); p.ln(12)
-        for sec in outline:
-            p.set_font("Helvetica", "B" if sec.level == 0 else "", 10 if sec.level == 0 else 9)
-            p.set_text_color(30 if sec.level == 0 else 80)
-            indent = 0 if sec.level == 0 else 6
-            link = p.add_link(page=sec.page_number)
-            p.set_x(p.l_margin + indent)
-            p.cell(W - indent - 12, 5.6 if sec.level else 6.5, sec.name, link=link)
-            p.cell(12, 5.6 if sec.level else 6.5, str(sec.page_number), align="R", link=link)
-            p.ln(5.6 if sec.level else 6.5)
-
-    pdf.insert_toc_placeholder(render_toc, pages=toc_pages)
+    # Tahap 1 (toc=None) tetap menyisakan 1 halaman agar nomor halaman isi sama dengan tahap 2 + (jumlah halaman TOC - 1)
+    toc_pages = toc or [[]]
+    shift = len(toc_pages) - 1 if toc is not None else 0
+    for i, chunk in enumerate(toc_pages):
+        pdf.add_page()
+        pdf.set_xy(pdf.l_margin, TOC_TOP)
+        if i == 0:
+            pdf.set_font("Helvetica", "B", 18); pdf.set_text_color(15, 30, 45); pdf.cell(W, 10, "Daftar Isi")
+            pdf.set_draw_color(15, 30, 45); pdf.set_line_width(0.6); pdf.line(pdf.l_margin, TOC_TOP + 12, pdf.l_margin + W, TOC_TOP + 12)
+            pdf.set_xy(pdf.l_margin, TOC_TOP + 22)
+        else:
+            pdf.set_xy(pdf.l_margin, TOC_TOP + 10)
+        for level, name, page in chunk:
+            page += shift
+            h = TOC_H[level]
+            pdf.set_font("Helvetica", "B" if level == 0 else "", 10 if level == 0 else 9)
+            pdf.set_text_color(30 if level == 0 else 80)
+            indent = 0 if level == 0 else 6
+            link = pdf.add_link(page=page)
+            pdf.set_x(pdf.l_margin + indent)
+            while pdf.get_string_width(name) > W - indent - 18 and len(name) > 10:
+                name = name[:-4].rstrip() + "..."
+            name_w = pdf.get_string_width(name)
+            pdf.cell(name_w + 1, h, name, link=link)
+            # garis titik-titik penuntun ke nomor halaman
+            dots_w = W - indent - name_w - 13
+            if dots_w > 4:
+                pdf.set_text_color(170)
+                pdf.cell(dots_w, h, "." * int(dots_w / max(pdf.get_string_width("."), 0.1)), align="R")
+                pdf.set_text_color(30 if level == 0 else 80)
+            pdf.set_x(pdf.l_margin + W - 12)
+            pdf.cell(12, h, str(page), align="R", link=link)
+            pdf.ln(h)
 
     # ===== 1. ringkasan eksekutif =====
     pdf.add_page()
@@ -381,6 +436,7 @@ def _build(ctx: dict, toc_pages: int) -> bytes:
         if pdf.will_page_break(60):
             pdf.add_page()
         pdf.start_section(_t(f"{f['_id']} {f['title'][:80]}"), level=1)
+        sections.append((1, _t(f"{f['_id']} {f['title'][:70]}"), pdf.page_no()))
         rgb = SEV_RGB[f["severity"]]
         y = pdf.get_y()
         pdf.set_fill_color(*rgb); pdf.rect(pdf.l_margin, y, 1.6, 9, "F")

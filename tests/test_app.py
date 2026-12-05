@@ -117,3 +117,14 @@ def test_logout_invalidates_session(client):
     assert client.get("/api/me").status_code == 200
     client.post("/api/logout")
     assert client.get("/api/me").status_code == 401
+
+
+def test_tools_catalog_and_selection(client):
+    t = client.get("/api/tools").json()
+    assert set(t["catalog"]) == {"SAST", "DAST", "VA", "Pentest"}
+    assert any(e["key"] == "builtin" and e["installed"] for e in t["catalog"]["DAST"])
+    r = client.post("/api/scans", json={"project": "alat", "modules": ["DAST"], "target_url": "http://127.0.0.1:9/",
+                                        "consent": True, "consent_by": "Penguji", "tools": {"DAST": ["builtin", "palsu"]}})
+    assert r.status_code == 200
+    scan = client.get(f"/api/scans/{r.json()['id']}").json()
+    assert scan["options"]["tools"] == {"DAST": ["builtin"]}

@@ -99,6 +99,8 @@ def _run(scan_id: int, req: ScanRequest) -> None:
 def start(req: ScanRequest, created_by: str = "") -> int:
     scan_id = db.create_scan(req, created_by)
     db.append_log(scan_id, f"Izin pengujian dikonfirmasi oleh {req.consent_by}. Mode: {req.mode}. Modul: {', '.join(req.modules)}")
+    for m, keys in (req.options.get("tools") or {}).items():
+        db.append_log(scan_id, f"Alat {m} dipilih: {', '.join(keys) or '(tidak ada)'}")
     if req.options.get("auth_info"):
         db.append_log(scan_id, f"Kredensial: {req.options['auth_info']} (tidak disimpan)")
     threading.Thread(target=_run, args=(scan_id, req), daemon=True).start()
