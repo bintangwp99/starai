@@ -11,13 +11,14 @@ from .models import SEVERITIES, Finding, MODULE_LABEL
 
 from . import llm
 
-CHUNK = 40
+CHUNK = 20
 
 SYSTEM = (
     "Anda adalah analis keamanan aplikasi senior yang melakukan triase hasil pemindai otomatis "
     "(SAST, DAST, VA, pentest) untuk pengujian yang sudah diizinkan pemilik aset. "
     "Tugas Anda: menilai setiap temuan mentah apakah true positive atau false positive, "
-    "menyesuaikan severity berdasarkan dampak nyata, dan menulis langkah perbaikan singkat yang konkret. "
+    "menyesuaikan severity berdasarkan dampak nyata, menjelaskan dampak bisnis/teknis, dan menulis langkah perbaikan "
+    "yang konkret dan dapat langsung dikerjakan developer (sebut berkas/konfigurasi/perintah bila relevan). "
     "Tandai false positive bila: berada di kode tes/contoh/dokumentasi, nilai jelas placeholder, duplikat temuan lain "
     "(lokasi dan akar masalah sama), atau bukti tidak mendukung klaim. Jika ragu, pertahankan sebagai true positive. "
     "Tulis semua teks dalam Bahasa Indonesia yang ringkas."
@@ -35,9 +36,10 @@ TRIAGE_SCHEMA = {
                     "verdict": {"type": "string", "enum": ["true_positive", "false_positive"]},
                     "severity": {"type": "string", "enum": SEVERITIES},
                     "reason": {"type": "string"},
+                    "impact": {"type": "string"},
                     "remediation": {"type": "string"},
                 },
-                "required": ["idx", "verdict", "severity", "reason", "remediation"],
+                "required": ["idx", "verdict", "severity", "reason", "impact", "remediation"],
                 "additionalProperties": False,
             },
         }
@@ -95,7 +97,7 @@ def _heuristic_summary(verified: list[Finding], counts: dict, score: int) -> dic
 
 
 # ---------- API publik ----------
-def triage(findings: list[Finding], log) -> list[str]:
+def triage(findings: list[Finding], log, errors: list | None = None) -> list[str]:
     """Mengisi status/severity/ai_note/remediation pada tiap temuan.
 
     Return daftar model AI yang benar-benar dipakai (kosong = seluruhnya heuristik).
@@ -106,7 +108,10 @@ def triage(findings: list[Finding], log) -> list[str]:
         return used
     models = llm.chain()
     if not models:
-        log(f"AI tidak aktif ({llm.status().get('reason', '')}): triase heuristik")
+        reason = llm.status().get("reason", "")
+        log(f"AI tidak aktif ({reason}): triase heuristik")
+        if errors is not None:
+            errors.append(f"AI tidak aktif: {reason}")
         _heuristic(findings)
         return used
     log(f"Triase AI: {len(models)} model tersedia, mulai dari {models[0]['provider']}:{models[0]['model']}")
@@ -114,15 +119,20 @@ def triage(findings: list[Finding], log) -> list[str]:
         chunk = findings[start:start + CHUNK]
         payload = [
             {"idx": start + i, "module": f.module, "tool": f.tool, "rule": f.rule_id, "title": f.title,
-             "severity": f.severity, "location": f.location, "evidence": f.evidence[:300], "cwe": f.cwe}
+             "severity": f.severity, "location": f.location, "param": f.param, "evidence": f.evidence[:300],
+             "cwe": f.cwe, "description": f.description[:200]}
             for i, f in enumerate(chunk)
         ]
         log(f"Triase AI: temuan {start + 1}-{start + len(chunk)} dari {len(findings)}")
         try:
-            data = llm.ask_json(SYSTEM, "Triase temuan berikut. Kembalikan satu item untuk setiap idx.\n\n"
+            data = llm.ask_json(SYSTEM, "Triase temuan berikut. Kembalikan satu item untuk setiap idx. "
+                                "reason = alasan verdict (1-2 kalimat), impact = dampak bila dieksploitasi (1-2 kalimat), "
+                                "remediation = langkah perbaikan konkret (2-4 kalimat).\n\n"
                                 + json.dumps(payload, ensure_ascii=False), TRIAGE_SCHEMA, log=log, used=used)
         except Exception as e:  # noqa: BLE001
             log(f"Triase AI gagal untuk kelompok ini ({e}); pakai heuristik")
+            if errors is not None:
+                errors.append(str(e)[:300])
             _heuristic(chunk)
             continue
         for item in data.get("items", []):
@@ -137,6 +147,8 @@ def triage(findings: list[Finding], log) -> list[str]:
             f.status = "false_positive" if item.get("verdict") == "false_positive" else "verified"
             f.severity = item["severity"]
             f.ai_note = str(item.get("reason", ""))[:1000]
+            if item.get("impact"):
+                f.impact = str(item["impact"])[:1000]
             if item.get("remediation"):
                 f.remediation = str(item["remediation"])[:1000]
         for f in chunk:  # item yang terlewat tetap dianggap terverifikasi
@@ -145,7 +157,7 @@ def triage(findings: list[Finding], log) -> list[str]:
     return used
 
 
-def summarize(verified: list[Finding], counts: dict, score: int, ctx: dict, used: list[str], log) -> dict:
+def summarize(verified: list[Finding], counts: dict, score: int, ctx: dict, used: list[str], log, errors: list | None = None) -> dict:
     if not used or not verified:
         return _heuristic_summary(verified, counts, score)
     top = sorted(verified, key=lambda f: SEVERITIES.index(f.severity))[:40]
@@ -165,4 +177,6 @@ def summarize(verified: list[Finding], counts: dict, score: int, ctx: dict, used
         return data
     except Exception as e:  # noqa: BLE001
         log(f"Ringkasan AI gagal ({e}); pakai ringkasan heuristik")
+        if errors is not None:
+            errors.append(str(e)[:300])
         return _heuristic_summary(verified, counts, score)

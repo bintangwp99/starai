@@ -1,6 +1,7 @@
 """SAST: Semgrep + Gitleaks + Trivy jika terpasang, ditambah aturan bawaan berbasis regex."""
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -116,11 +117,17 @@ def semgrep_scan(root: Path, log: Log) -> list[Finding]:
         cwe = meta.get("cwe", "")
         if isinstance(cwe, list):
             cwe = cwe[0] if cwe else ""
+        refs = meta.get("references") or []
+        owasp = meta.get("owasp") or ""
+        if isinstance(owasp, list):
+            owasp = next((o for o in owasp if "2021" in o), owasp[0] if owasp else "")
         res.append(Finding("SAST", "semgrep", r.get("check_id", ""), extra.get("message", "")[:160] or r.get("check_id", ""),
                            norm_severity(meta.get("impact") or extra.get("severity")),
-                           f"{Path(r.get('path', '')).as_posix()}:{r.get('start', {}).get('line', '')}",
-                           evidence=(extra.get("lines") or "")[:240], description=extra.get("message", ""),
-                           cwe=str(cwe)[:60]))
+                           f"{_rel(root, r.get('path', ''))}:{r.get('start', {}).get('line', '')}",
+                           evidence=(extra.get("lines") or "")[:400], description=extra.get("message", ""),
+                           cwe=str(cwe).split(":")[0][:60], owasp=str(owasp).replace(" - ", " ")[:120],
+                           references="\n".join(x for x in refs if isinstance(x, str))[:1000],
+                           remediation=(extra.get("fix") and f"Saran perbaikan otomatis: {extra['fix']}") or ""))
     log(f"Semgrep: {len(res)} temuan")
     return res
 
@@ -137,7 +144,7 @@ def gitleaks_scan(root: Path, log: Log) -> list[Finding]:
         os.unlink(report)
     res = [Finding("SAST", "gitleaks", d.get("RuleID", ""), f"Secret bocor: {d.get('Description', d.get('RuleID', ''))}",
                    "critical" if "aws" in d.get("RuleID", "").lower() or "private" in d.get("RuleID", "").lower() else "high",
-                   f"{d.get('File', '')}:{d.get('StartLine', '')}", evidence=(d.get("Match") or "")[:200], cwe="CWE-798",
+                   f"{_rel(root, d.get('File', ''))}:{d.get('StartLine', '')}", evidence=(d.get("Match") or "")[:200], cwe="CWE-798",
                    remediation="Cabut/rotasi kredensial dan bersihkan riwayat git.")
            for d in data]
     log(f"Gitleaks: {len(res)} temuan")
@@ -151,10 +158,22 @@ def trivy_fs_scan(root: Path, log: Log) -> list[Finding]:
     for result in data.get("Results", []) or []:
         target = result.get("Target", "")
         for v in result.get("Vulnerabilities", []) or []:
+            score = ""
+            for src in ("nvd", "ghsa", "redhat"):
+                c = (v.get("CVSS") or {}).get(src) or {}
+                if c.get("V3Score"):
+                    score = str(c["V3Score"])
+                    break
+            refs = [v.get("PrimaryURL") or ""] + (v.get("References") or [])[:5]
             res.append(Finding("SAST", "trivy", v.get("VulnerabilityID", ""),
                                f"Dependensi rentan: {v.get('PkgName')} {v.get('InstalledVersion')} ({v.get('VulnerabilityID')})",
-                               norm_severity(v.get("Severity")), target, description=(v.get("Title") or "")[:300],
-                               remediation=f"Perbarui ke {v.get('FixedVersion')}" if v.get("FixedVersion") else "Belum ada versi perbaikan; pertimbangkan mitigasi."))
+                               norm_severity(v.get("Severity")), target, description=(v.get("Description") or v.get("Title") or "")[:600],
+                               evidence=f"Paket {v.get('PkgName')} versi {v.get('InstalledVersion')} di {target}"
+                                        + (f"; diperbaiki di {v.get('FixedVersion')}" if v.get("FixedVersion") else ""),
+                               cwe=", ".join((v.get("CweIDs") or [])[:2]) or "CWE-1395", cvss=score, param=v.get("PkgName", ""),
+                               references="\n".join(r for r in refs if r),
+                               remediation=(f"Perbarui {v.get('PkgName')} ke versi {v.get('FixedVersion')} atau lebih baru, lalu jalankan ulang tes."
+                                            if v.get("FixedVersion") else "Belum ada versi perbaikan; pertimbangkan mitigasi atau ganti paket.")))
         for m in result.get("Misconfigurations", []) or []:
             res.append(Finding("SAST", "trivy", m.get("ID", ""), f"Miskonfigurasi: {m.get('Title')}",
                                norm_severity(m.get("Severity")), target, description=(m.get("Description") or "")[:300],
@@ -166,14 +185,33 @@ def trivy_fs_scan(root: Path, log: Log) -> list[Finding]:
 GIT_URL = re.compile(r"^https://[A-Za-z0-9.\-]+/[\w.\-/]+$")
 
 
-def run(repo_path: str, log: Log) -> list[Finding]:
+def _rel(root: Path, path: str) -> str:
+    p = Path(path)
+    try:
+        return p.relative_to(root).as_posix() if p.is_absolute() else p.as_posix()
+    except ValueError:
+        return p.as_posix()
+
+
+def run(repo_path: str, log: Log, options: dict | None = None, secrets: dict | None = None) -> list[Finding]:
+    secrets = secrets or {}
     if GIT_URL.match(repo_path):
-        # Repo publik: clone dangkal ke folder sementara, lalu dihapus setelah scan
+        # Clone dangkal ke folder sementara, lalu dihapus setelah scan. Token (repo privat) dikirim lewat header, tidak di URL.
+        token = (secrets.get("git_token") or "").strip()
+        args = ["git"]
+        if token:
+            user = "x-access-token" if "github" in repo_path else "oauth2"
+            basic = base64.b64encode(f"{user}:{token}".encode()).decode()
+            args += ["-c", f"http.extraHeader=Authorization: Basic {basic}"]
+        branch = (options or {}).get("branch", "").strip()
         with tempfile.TemporaryDirectory(prefix="starai-") as tmp:
-            log(f"Meng-clone {repo_path}")
-            code, _, err = run_tool(["git", "clone", "--depth", "1", "--quiet", "--", repo_path, tmp], timeout=600)
+            log(f"Meng-clone {repo_path}{' (repo privat, pakai token)' if token else ''}{f' cabang {branch}' if branch else ''}")
+            clone = args + ["clone", "--depth", "1", "--quiet"] + (["--branch", branch] if branch else []) + ["--", repo_path, tmp]
+            code, _, err = run_tool(clone, timeout=600, env={"GIT_TERMINAL_PROMPT": "0"})
             if code != 0:
-                log(f"SAST dilewati: clone gagal ({err.strip()[:200]})")
+                if token:
+                    err = err.replace(token, "****")
+                log(f"SAST dilewati: clone gagal ({err.strip()[:200]}). Repo privat? Isi token Git di form SAST.")
                 return []
             return _scan_dir(Path(tmp), log)
     root = Path(repo_path).expanduser()

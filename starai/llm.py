@@ -28,7 +28,7 @@ PROVIDERS: dict[str, dict] = {
     "grok": {"key": "XAI_API_KEY", "base": "https://api.x.ai/v1"},
     "ollama": {"key": None, "base_env": "OLLAMA_BASE_URL", "base": "http://localhost:11434/v1"},
 }
-TIMEOUT = 300
+TIMEOUT = 180
 MAX_ATTEMPTS = 10
 
 # auto-free: model yang diutamakan (urutan = prioritas), lalu sisanya diurutkan dari konteks terbesar
@@ -62,14 +62,19 @@ class _Retryable(LLMError):
 
 
 # ---------------- konfigurasi ----------------
+def _env(name: str) -> str:
+    """Nilai env tanpa spasi/tanda kutip yang sering ikut tertulis di .env."""
+    return os.environ.get(name, "").strip().strip('"').strip("'").strip()
+
+
 def _provider_cfg(provider: str, model: str) -> dict | None:
     p = PROVIDERS.get(provider)
     if not p:
         return None
-    key = os.environ.get(p["key"], "").strip() if p.get("key") else ""
+    key = _env(p["key"]) if p.get("key") else ""
     if p.get("key") and not key:
         return None
-    default_provider = os.environ.get("STARAI_AI_PROVIDER", "").strip().lower()
+    default_provider = _env("STARAI_AI_PROVIDER").lower()
     base = ((os.environ.get("STARAI_AI_BASE_URL", "").strip() if provider == default_provider else "")
             or (os.environ.get(p["base_env"], "").strip() if p.get("base_env") else "")
             or p.get("base", "")).rstrip("/")
@@ -84,10 +89,10 @@ def _split_entry(entry: str, default_provider: str) -> tuple[str, str]:
 
 
 def _model_entries() -> tuple[str, list[str]]:
-    provider = os.environ.get("STARAI_AI_PROVIDER", "").strip().lower()
+    provider = _env("STARAI_AI_PROVIDER").lower()
     if not provider:
         provider = "anthropic" if os.environ.get("ANTHROPIC_API_KEY") else "none"
-    raw = os.environ.get("STARAI_AI_MODEL", "").strip()
+    raw = _env("STARAI_AI_MODEL")
     if not raw and provider == "anthropic":
         raw = os.environ.get("STARAI_MODEL", "").strip() or PROVIDERS["anthropic"]["default_model"]
     return provider, [e.strip() for e in raw.split(",") if e.strip()]
@@ -167,9 +172,52 @@ def status() -> dict:
     if c:
         names = [f"{x['provider']}:{x['model']}" for x in c]
         return {"active": True, "provider": c[0]["provider"], "model": ", ".join(names)}
-    provider = os.environ.get("STARAI_AI_PROVIDER", "none") or "none"
-    reason = "AI dimatikan" if provider == "none" else "API key atau STARAI_AI_MODEL belum diisi"
+    provider = (os.environ.get("STARAI_AI_PROVIDER", "") or "none").strip().lower()
+    if os.environ.get("STARAI_AI", "1") == "0" or provider == "none":
+        reason = "AI dimatikan (STARAI_AI_PROVIDER=none)"
+    elif provider not in PROVIDERS:
+        reason = f"STARAI_AI_PROVIDER '{provider}' tidak dikenal"
+    elif PROVIDERS[provider].get("key") and not _env(PROVIDERS[provider]["key"]):
+        reason = (f"{PROVIDERS[provider]['key']} kosong di dalam container. Isi di /opt/starai/.env lalu jalankan "
+                  "'sudo docker compose up -d' (restart saja tidak membaca ulang .env)")
+    else:
+        reason = "STARAI_AI_MODEL belum diisi (contoh: auto-free)"
     return {"active": False, "provider": provider, "model": "", "reason": reason}
+
+
+def diagnose(transport=None, limit: int = 4) -> dict:
+    """Uji koneksi ke model-model teratas di rantai (mengabaikan cooldown). Dipakai tombol 'Tes AI'."""
+    st = status()
+    result: dict = {"status": st, "key": None, "models": []}
+    key = _env("OPENROUTER_API_KEY")
+    if key:
+        try:
+            with httpx.Client(timeout=20, transport=transport) as c:
+                r = c.get("https://openrouter.ai/api/v1/key", headers={"Authorization": f"Bearer {key}"})
+            if r.status_code == 200:
+                d = r.json().get("data", {})
+                result["key"] = {"ok": True, "label": d.get("label", ""), "free_tier": d.get("is_free_tier"),
+                                 "usage": d.get("usage"), "limit": d.get("limit"), "limit_remaining": d.get("limit_remaining")}
+            else:
+                result["key"] = {"ok": False, "error": f"HTTP {r.status_code}: OpenRouter menolak API key (cek nilai OPENROUTER_API_KEY)"}
+        except httpx.HTTPError as e:
+            result["key"] = {"ok": False, "error": f"Tidak bisa menghubungi openrouter.ai dari server: {e}"}
+    schema = {"type": "object", "properties": {"ok": {"type": "boolean"}, "pesan": {"type": "string"}},
+              "required": ["ok", "pesan"], "additionalProperties": False}
+    for cfg in chain()[:limit]:
+        name = f"{cfg['provider']}:{cfg['model']}"
+        t0 = time.time()
+        try:
+            data = _call(cfg, "Anda asisten uji koneksi.", 'Balas JSON {"ok": true, "pesan": "siap"}.', schema, transport)
+            result["models"].append({"model": name, "ok": True, "seconds": round(time.time() - t0, 1), "reply": str(data.get("pesan"))[:60]})
+            with _lock:
+                _cooldown.pop(name, None)
+        except Exception as e:  # noqa: BLE001
+            result["models"].append({"model": name, "ok": False, "seconds": round(time.time() - t0, 1), "error": str(e)[:300]})
+    with _lock:
+        now = time.time()
+        result["cooldown"] = {k: round(v - now) for k, v in _cooldown.items() if v > now}
+    return result
 
 
 # ---------------- pemanggilan ----------------
@@ -267,12 +315,15 @@ def _ask_openai_compatible(cfg: dict, system: str, prompt: str, schema: dict, tr
         raise _Retryable(f"API key {cfg['provider']} ditolak (401)", 3600)
     if r.status_code == 402:
         raise _Retryable(f"{name}: kredit/kuota habis (402)", 3600)
+    if r.status_code == 404 and re.search(r"data policy|privacy|training", r.text, re.I):
+        raise _Retryable(f"{name}: diblokir pengaturan privasi OpenRouter. Buka https://openrouter.ai/settings/privacy lalu "
+                         "izinkan endpoint gratis (free endpoints / model training)", 1800)
     if r.status_code == 404:
         raise _Retryable(f"{name}: model tidak ditemukan (404)", 6 * 3600)
     if r.status_code >= 500 or r.status_code in (408, 409, 425):
         raise _Retryable(f"{name}: server error {r.status_code}", 60)
     if r.status_code >= 400:
-        raise _Retryable(f"{name}: HTTP {r.status_code} {r.text[:200]}", 600)
+        raise _Retryable(f"{name}: HTTP {r.status_code} {r.text[:200]}", 600 if r.status_code != 403 else 1800)
 
     try:
         data = r.json()
@@ -282,7 +333,9 @@ def _ask_openai_compatible(cfg: dict, system: str, prompt: str, schema: dict, tr
         # OpenRouter bisa mengembalikan 200 berisi error dari provider hulu
         err = data["error"]
         code = err.get("code") if isinstance(err, dict) else None
-        raise _Retryable(f"{name}: {str(err)[:200]}", 3600 if code == 429 else 60)
+        msg = err.get("message", str(err)) if isinstance(err, dict) else str(err)
+        raw = (err.get("metadata") or {}).get("raw", "") if isinstance(err, dict) else ""
+        raise _Retryable(f"{name}: {msg[:160]}{(' - ' + str(raw)[:120]) if raw else ''}", 3600 if code == 429 else 60)
     try:
         choice = data["choices"][0]
         content = choice["message"].get("content") or ""

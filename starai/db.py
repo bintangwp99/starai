@@ -23,12 +23,13 @@ CREATE TABLE IF NOT EXISTS scans (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     project TEXT NOT NULL, target_url TEXT, repo_path TEXT, server_host TEXT,
     modules TEXT, mode TEXT, consent_by TEXT, consent_at TEXT, created_by TEXT,
-    status TEXT, started_at TEXT, finished_at TEXT, score INTEGER, summary TEXT, log TEXT DEFAULT ''
+    status TEXT, started_at TEXT, finished_at TEXT, score INTEGER, summary TEXT, log TEXT DEFAULT '', options TEXT
 );
 CREATE TABLE IF NOT EXISTS findings (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     scan_id INTEGER NOT NULL, module TEXT, tool TEXT, rule_id TEXT, title TEXT, severity TEXT,
-    location TEXT, evidence TEXT, description TEXT, remediation TEXT, cwe TEXT, status TEXT, ai_note TEXT
+    location TEXT, evidence TEXT, description TEXT, remediation TEXT, cwe TEXT, status TEXT, ai_note TEXT,
+    impact TEXT, refs TEXT, owasp TEXT, cvss TEXT, param TEXT, steps TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_findings_scan ON findings(scan_id);
 CREATE TABLE IF NOT EXISTS users (
@@ -44,13 +45,14 @@ MYSQL_SCHEMA = [
         id INT AUTO_INCREMENT PRIMARY KEY,
         project VARCHAR(200) NOT NULL, target_url TEXT, repo_path TEXT, server_host VARCHAR(255),
         modules VARCHAR(255), mode VARCHAR(20), consent_by VARCHAR(200), consent_at VARCHAR(25), created_by VARCHAR(64),
-        status VARCHAR(20), started_at VARCHAR(25), finished_at VARCHAR(25), score INT, summary MEDIUMTEXT, log MEDIUMTEXT,
+        status VARCHAR(20), started_at VARCHAR(25), finished_at VARCHAR(25), score INT, summary MEDIUMTEXT, log MEDIUMTEXT, options TEXT,
         INDEX idx_scans_project (project)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
     """CREATE TABLE IF NOT EXISTS findings (
         id INT AUTO_INCREMENT PRIMARY KEY,
         scan_id INT NOT NULL, module VARCHAR(20), tool VARCHAR(50), rule_id VARCHAR(255), title TEXT, severity VARCHAR(10),
         location TEXT, evidence TEXT, description TEXT, remediation TEXT, cwe VARCHAR(100), status VARCHAR(20), ai_note TEXT,
+        impact TEXT, refs TEXT, owasp VARCHAR(120), cvss VARCHAR(10), param VARCHAR(255), steps TEXT,
         INDEX idx_findings_scan (scan_id),
         CONSTRAINT fk_findings_scan FOREIGN KEY (scan_id) REFERENCES scans(id) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
@@ -88,14 +90,23 @@ class _Store:
             self.conn.executescript(SQLITE_SCHEMA)
         self._migrate()
 
+    def _cols(self, table: str) -> set[str]:
+        if IS_MYSQL:
+            return {r["Field"] for r in self.query(f"SHOW COLUMNS FROM {table}")}
+        return {r["name"] for r in self.query(f"PRAGMA table_info({table})")}
+
     def _migrate(self) -> None:
         """Tambah kolom yang belum ada pada database lama."""
-        if IS_MYSQL:
-            cols = {r["Field"] for r in self.query("SHOW COLUMNS FROM scans")}
-        else:
-            cols = {r["name"] for r in self.query("PRAGMA table_info(scans)")}
-        if "created_by" not in cols:
-            self.execute("ALTER TABLE scans ADD COLUMN created_by VARCHAR(64)")
+        wanted = {
+            "scans": [("created_by", "VARCHAR(64)"), ("options", "TEXT")],
+            "findings": [("impact", "TEXT"), ("refs", "TEXT"), ("owasp", "VARCHAR(120)"), ("cvss", "VARCHAR(10)"),
+                         ("param", "VARCHAR(255)"), ("steps", "TEXT")],
+        }
+        for table, cols in wanted.items():
+            have = self._cols(table)
+            for name, typ in cols:
+                if name not in have:
+                    self.execute(f"ALTER TABLE {table} ADD COLUMN {name} {typ}")
 
     def _sql(self, sql: str) -> str:
         return sql.replace("?", "%s") if IS_MYSQL else sql
@@ -135,10 +146,10 @@ def now() -> str:
 # ---------- scans ----------
 def create_scan(req, created_by: str = "") -> int:
     return store.execute(
-        "INSERT INTO scans(project,target_url,repo_path,server_host,modules,mode,consent_by,consent_at,created_by,status,started_at,log)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO scans(project,target_url,repo_path,server_host,modules,mode,consent_by,consent_at,created_by,status,started_at,log,options)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (req.project, req.target_url, req.repo_path, req.server_host, json.dumps(req.modules),
-         req.mode, req.consent_by, now(), created_by, "running", now(), ""),
+         req.mode, req.consent_by, now(), created_by, "running", now(), "", json.dumps(req.options)),
     )
 
 
@@ -163,9 +174,10 @@ def save_findings(scan_id: int, findings: list[Finding]) -> None:
         for f in findings:
             f.id = store.execute(
                 "INSERT INTO findings(scan_id,module,tool,rule_id,title,severity,location,evidence,description,"
-                "remediation,cwe,status,ai_note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (scan_id, f.module, f.tool, f.rule_id, f.title, f.severity, f.location, f.evidence,
-                 f.description, f.remediation, f.cwe, f.status, f.ai_note),
+                "remediation,cwe,status,ai_note,impact,refs,owasp,cvss,param,steps) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (scan_id, f.module, f.tool[:50], f.rule_id[:255], f.title, f.severity, f.location, f.evidence,
+                 f.description, f.remediation, f.cwe[:100], f.status, f.ai_note, f.impact, f.references, f.owasp[:120],
+                 f.cvss[:10], f.param[:255], f.steps),
             )
 
 
@@ -175,6 +187,7 @@ def _scan_row(d: dict | None) -> dict | None:
     d = dict(d)
     d["modules"] = json.loads(d["modules"] or "[]")
     d["summary"] = json.loads(d["summary"] or "{}")
+    d["options"] = json.loads(d.get("options") or "{}")
     return d
 
 
@@ -183,7 +196,8 @@ def get_scan(scan_id: int) -> dict | None:
 
 
 def list_scans(project: str | None = None) -> list[dict]:
-    cols = "id,project,target_url,repo_path,server_host,modules,mode,consent_by,consent_at,created_by,status,started_at,finished_at,score,summary"
+    cols = ("id,project,target_url,repo_path,server_host,modules,mode,consent_by,consent_at,created_by,status,started_at,"
+            "finished_at,score,summary,options")
     if project:
         rows = store.query(f"SELECT {cols} FROM scans WHERE project=? ORDER BY id DESC", (project,))
     else:
@@ -197,8 +211,34 @@ def previous_score(project: str, before_id: int) -> int | None:
     return r["score"] if r else None
 
 
+def _finding_row(d: dict) -> dict:
+    d = dict(d)
+    d["references"] = d.pop("refs", "") or ""
+    for k in ("impact", "owasp", "cvss", "param", "steps"):
+        d[k] = d.get(k) or ""
+    return d
+
+
 def get_findings(scan_id: int) -> list[dict]:
-    return store.query("SELECT * FROM findings WHERE scan_id=? ORDER BY id", (scan_id,))
+    return [_finding_row(r) for r in store.query("SELECT * FROM findings WHERE scan_id=? ORDER BY id", (scan_id,))]
+
+
+def get_finding(finding_id: int) -> dict | None:
+    r = store.one("SELECT * FROM findings WHERE id=?", (finding_id,))
+    return _finding_row(r) if r else None
+
+
+def set_finding_status(finding_id: int, status: str, note: str) -> None:
+    store.execute("UPDATE findings SET status=?, ai_note=? WHERE id=?", (status, note, finding_id))
+
+
+def update_summary(scan_id: int, score: int, summary: dict) -> None:
+    store.execute("UPDATE scans SET score=?, summary=? WHERE id=?", (score, json.dumps(summary), scan_id))
+
+
+def delete_scan(scan_id: int) -> None:
+    store.execute("DELETE FROM findings WHERE scan_id=?", (scan_id,))
+    store.execute("DELETE FROM scans WHERE id=?", (scan_id,))
 
 
 # ---------- users & sessions ----------

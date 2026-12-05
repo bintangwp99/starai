@@ -11,9 +11,15 @@
   <div class="brand">★ STARAI<small>SECURITY OPS</small></div>
   <nav>
     <button data-view="dashboard" class="active">Dashboard</button>
-    <button data-view="scan">Scan baru</button>
+    <div class="navsep">Modul</div>
+    <button data-view="sast">SAST</button>
+    <button data-view="dast">DAST</button>
+    <button data-view="va">VA</button>
+    <button data-view="pentest">Pentest</button>
+    <div class="navsep">Hasil</div>
     <button data-view="report">Laporan</button>
     <button data-view="history">Riwayat</button>
+    <button data-view="system">Sistem &amp; AI</button>
   </nav>
   <div class="tools" id="toolStatus"></div>
   <div class="who"><span id="whoami"></span><button id="logoutBtn">Keluar</button></div>
@@ -27,9 +33,9 @@
         <h1>Dashboard</h1>
         <p class="muted" id="dashMeta">Belum ada scan.</p>
       </div>
-      <select id="projectSelect"></select>
+      <select id="projectSelect" aria-label="Proyek"></select>
     </header>
-    <div id="dashEmpty" class="empty">Belum ada scan selesai. Buka <a href="#" data-goto="scan">Scan baru</a> untuk memulai.</div>
+    <div id="dashEmpty" class="empty">Belum ada scan selesai. Pilih modul di menu kiri (SAST, DAST, VA, atau Pentest) untuk memulai.</div>
     <div id="dashBody" hidden>
       <div class="grid g3">
         <div class="card score">
@@ -45,88 +51,121 @@
         </div>
         <div class="card">
           <h3>Triase AI</h3>
-          <p id="aiFilter"></p>
+          <div id="aiFilter"></div>
         </div>
       </div>
       <div class="sevrow" id="sevTiles"></div>
-      <div class="card">
-        <h3>Prioritas perbaikan minggu ini</h3>
-        <ol id="priorities"></ol>
+      <div class="grid g2">
+        <div class="card">
+          <h3>Prioritas perbaikan minggu ini</h3>
+          <ol id="priorities" class="prio"></ol>
+        </div>
+        <div class="card">
+          <h3>Status modul</h3>
+          <div id="moduleStatus" class="modstat"></div>
+        </div>
       </div>
       <div class="card">
         <div class="row-between">
-          <h3>Temuan</h3>
-          <div class="filters">
-            <select id="fModule"><option value="">Semua modul</option><option>SAST</option><option>DAST</option><option value="VA">VA server</option><option>Pentest</option></select>
-            <select id="fSev"><option value="">Semua severity</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option><option value="info">Info</option></select>
-            <label class="chk"><input type="checkbox" id="fFp"> tampilkan false positive</label>
-          </div>
+          <h3>Temuan (hasil terbaru setiap modul)</h3>
+          <div class="filters" data-filter="dash"></div>
         </div>
         <table class="tbl"><thead><tr><th>Severity</th><th>Temuan</th><th>Modul</th><th>Lokasi</th><th>Status</th></tr></thead>
-        <tbody id="findingRows"></tbody></table>
+        <tbody id="dashRows" data-rows="dash"></tbody></table>
       </div>
     </div>
   </section>
 
-  <!-- SCAN -->
+  <!-- MODUL (diisi app.js) -->
+  <section id="view-sast" class="view module-view" data-module="SAST"></section>
+  <section id="view-dast" class="view module-view" data-module="DAST"></section>
+  <section id="view-va" class="view module-view" data-module="VA"></section>
+  <section id="view-pentest" class="view module-view" data-module="Pentest"></section>
+
+  <!-- DETAIL SCAN -->
   <section id="view-scan" class="view">
-    <header class="top"><h1>Scan baru</h1></header>
-    <form id="scanForm" class="card form">
-      <h3>1. Target</h3>
-      <label>Nama proyek<input name="project" required placeholder="shop-api.contoh.id"></label>
-      <label>URL aplikasi (DAST & pentest)<input name="target_url" placeholder="https://shop-api.contoh.id"></label>
-      <label>Repositori (SAST): URL GitHub publik atau folder di server<input name="repo_path" placeholder="https://github.com/user/repo"></label>
-      <label>Host / IP server (VA)<input name="server_host" placeholder="10.0.3.12"></label>
-
-      <h3>2. Modul</h3>
-      <div class="checks">
-        <label class="chk"><input type="checkbox" name="modules" value="SAST" checked> SAST + secret scanning</label>
-        <label class="chk"><input type="checkbox" name="modules" value="DAST" checked> DAST</label>
-        <label class="chk"><input type="checkbox" name="modules" value="VA"> VA server</label>
-        <label class="chk"><input type="checkbox" name="modules" value="Pentest"> Pentest terpandu</label>
+    <header class="top">
+      <div><h1 id="scanTitle">Scan</h1><p class="muted" id="scanMeta"></p></div>
+      <div class="actions">
+        <a class="btn" id="scanPdf" href="#">Unduh PDF</a>
+        <button id="scanDelete" class="danger">Hapus</button>
       </div>
-
-      <h3>Mode pentest</h3>
-      <div class="checks">
-        <label class="chk"><input type="radio" name="mode" value="blackbox"> Blackbox</label>
-        <label class="chk"><input type="radio" name="mode" value="greybox"> Greybox</label>
-        <label class="chk"><input type="radio" name="mode" value="whitebox"> Whitebox</label>
-        <label class="chk"><input type="radio" name="mode" value="hybrid" checked> Hibrida</label>
+    </header>
+    <div id="scanRunning" class="card" hidden>
+      <h3>Scan berjalan <span class="pill blink">live</span></h3>
+      <pre class="term" id="scanLiveLog"></pre>
+    </div>
+    <div id="scanDone" hidden>
+      <div class="grid g3">
+        <div class="card score">
+          <div class="ring" id="sScoreRing"><span id="sScoreNum">0</span><small>dari 100</small></div>
+          <div><h3 id="sRiskLabel">Risiko</h3><p class="muted" id="sDelta"></p></div>
+        </div>
+        <div class="card"><h3>Ringkasan</h3><p id="sSummary" class="small"></p></div>
+        <div class="card"><h3>Triase AI</h3><div id="sAi"></div></div>
       </div>
-
-      <h3>3. Izin</h3>
-      <label>Nama penanggung jawab<input name="consent_by" placeholder="Nama lengkap"></label>
-      <label class="chk consent"><input type="checkbox" name="consent" id="consent"> Saya pemilik aset ini atau memegang izin tertulis untuk mengujinya.</label>
-      <div class="row-between">
-        <p class="muted" id="scanHint">Belum ada scan berjalan. Centang izin lalu jalankan.</p>
-        <button type="submit" class="primary" id="runBtn" disabled>Jalankan scan</button>
+      <div class="sevrow" id="sSevTiles"></div>
+      <div class="card">
+        <div class="row-between">
+          <h3>Temuan</h3>
+          <div class="filters" data-filter="scan"></div>
+        </div>
+        <table class="tbl"><thead><tr><th>Severity</th><th>Temuan</th><th>Modul</th><th>Lokasi</th><th>Status</th></tr></thead>
+        <tbody id="scanRows" data-rows="scan"></tbody></table>
       </div>
-      <p class="error" id="scanError"></p>
-    </form>
-    <div class="card" id="logCard" hidden>
-      <div class="row-between"><h3>Log scan <span id="logStatus" class="pill"></span></h3><button id="toDash" hidden>Lihat dashboard</button></div>
-      <pre id="logBox"></pre>
+      <details class="card"><summary><h3>Log scan</h3></summary><pre class="term" id="scanLog"></pre></details>
     </div>
   </section>
 
   <!-- REPORT -->
   <section id="view-report" class="view">
     <header class="top">
-      <div><h1>Laporan</h1><p class="muted">Pratinjau laporan. PDF dibuat di server dari hasil scan terpilih.</p></div>
-      <a class="primary btn" id="pdfBtn" href="#">Unduh PDF</a>
+      <div><h1>Laporan</h1><p class="muted">Laporan gabungan hasil terbaru setiap modul untuk satu proyek. Laporan per sesi ada di Riwayat.</p></div>
+      <div class="actions">
+        <select id="reportProject" aria-label="Proyek"></select>
+        <a class="primary btn" id="pdfBtn" href="#">Unduh PDF lengkap</a>
+      </div>
     </header>
-    <article class="card paper" id="reportPaper"><p class="muted">Pilih scan yang sudah selesai.</p></article>
+    <article class="card paper" id="reportPaper"><p class="muted">Belum ada scan selesai.</p></article>
   </section>
 
   <!-- HISTORY -->
   <section id="view-history" class="view">
     <header class="top"><h1>Riwayat scan</h1></header>
-    <div class="card"><table class="tbl"><thead><tr><th>#</th><th>Proyek</th><th>Modul</th><th>Mulai</th><th>Status</th><th>Skor</th><th></th></tr></thead>
+    <div class="card"><table class="tbl"><thead><tr><th>#</th><th>Proyek</th><th>Modul</th><th>Mulai</th><th>Oleh</th><th>Status</th><th>Skor</th><th></th></tr></thead>
     <tbody id="historyRows"></tbody></table></div>
+  </section>
+
+  <!-- SYSTEM -->
+  <section id="view-system" class="view">
+    <header class="top"><div><h1>Sistem &amp; AI</h1><p class="muted">Status mesin pindai dan diagnosis koneksi AI.</p></div></header>
+    <div class="grid g2">
+      <div class="card"><h3>Mesin pindai</h3><table class="tbl" id="sysTools"></table></div>
+      <div class="card">
+        <h3>Triase AI</h3>
+        <div id="sysAi"></div>
+        <div class="row-between" style="margin-top:14px">
+          <span class="muted">Mengirim permintaan kecil ke 4 model teratas di rantai.</span>
+          <button class="primary" id="aiTestBtn">Tes koneksi AI</button>
+        </div>
+        <div id="aiTestOut"></div>
+      </div>
+    </div>
+    <div class="card">
+      <h3>Cara mengaktifkan AI di server</h3>
+      <ol class="steps">
+        <li>Buka berkas <code>/opt/starai/.env</code> di VPS: <code>sudo nano /opt/starai/.env</code></li>
+        <li>Isi <code>STARAI_AI_PROVIDER=openrouter</code>, <code>STARAI_AI_MODEL=auto-free</code>, dan <code>OPENROUTER_API_KEY=sk-or-...</code> (tanpa spasi di sekitar <code>=</code>).</li>
+        <li>Terapkan dengan <code>cd /opt/starai &amp;&amp; sudo docker compose up -d</code>. Perintah <code>restart</code> <b>tidak</b> membaca ulang <code>.env</code>.</li>
+        <li>Model gratis OpenRouter: buka <a href="https://openrouter.ai/settings/privacy" target="_blank" rel="noopener">openrouter.ai/settings/privacy</a> dan izinkan endpoint gratis. Jika tidak, semua model <code>:free</code> ditolak (404 "data policy").</li>
+        <li>Klik <b>Tes koneksi AI</b> di atas. Hasilnya menunjukkan model mana yang menjawab dan alasan kegagalannya.</li>
+      </ol>
+    </div>
   </section>
 </main>
 
-<dialog id="findingDlg"><div id="findingDetail"></div><form method="dialog"><button>Tutup</button></form></dialog>
+<datalist id="projectList"></datalist>
+<dialog id="findingDlg"><div id="findingDetail"></div><form method="dialog" class="dlg-actions"><span id="fpActions"></span><button>Tutup</button></form></dialog>
 <script src="/static/app.js"></script>
 </body>
 </html>

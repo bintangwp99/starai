@@ -177,3 +177,46 @@ def test_auto_free_lists_only_free_text_models(monkeypatch):
     t = httpx.MockTransport(lambda r: httpx.Response(200, json=catalog))
     ids = llm.free_openrouter_models(transport=t)
     assert ids == ["nvidia/nemotron-3-ultra-x:free", "vendor/besar:free", "openrouter/free"]
+
+
+def test_status_explains_missing_key_and_strips_quotes(clean_env):
+    clean_env.setenv("STARAI_AI_PROVIDER", "openrouter")
+    clean_env.setenv("STARAI_AI_MODEL", "auto-free")
+    st = llm.status()
+    assert not st["active"] and "OPENROUTER_API_KEY" in st["reason"] and "up -d" in st["reason"]
+    clean_env.setenv("OPENROUTER_API_KEY", '"sk-or-uji"')
+    clean_env.setenv("STARAI_AI_MODEL", '"m/satu"')
+    cfg = llm.config()
+    assert cfg["key"] == "sk-or-uji" and cfg["model"] == "m/satu"
+
+
+def test_privacy_404_gives_actionable_message(clean_env):
+    clean_env.setenv("STARAI_AI_PROVIDER", "openrouter")
+    clean_env.setenv("OPENROUTER_API_KEY", "k")
+    clean_env.setenv("STARAI_AI_MODEL", "m/free")
+    llm._cooldown.clear()
+    t = httpx.MockTransport(lambda r: httpx.Response(404, json={"error": {"message": "No endpoints found matching your data policy"}}))
+    with pytest.raises(llm.LLMError) as e:
+        llm.ask_json("s", "p", SCHEMA, transport=t)
+    assert "settings/privacy" in str(e.value)
+    llm._cooldown.clear()
+
+
+def test_diagnose_reports_key_and_models(clean_env):
+    clean_env.setenv("STARAI_AI_PROVIDER", "openrouter")
+    clean_env.setenv("OPENROUTER_API_KEY", "k")
+    clean_env.setenv("STARAI_AI_MODEL", "m/rusak,m/bagus")
+
+    def handler(request):
+        if request.url.path.endswith("/key"):
+            return httpx.Response(200, json={"data": {"label": "x", "is_free_tier": True, "limit_remaining": None}})
+        model = json.loads(request.content)["model"]
+        if model == "m/rusak":
+            return httpx.Response(429, text="free-models-per-day")
+        return _ok('{"ok": true, "pesan": "siap"}')
+
+    r = llm.diagnose(transport=httpx.MockTransport(handler))
+    assert r["key"]["ok"] and r["key"]["free_tier"]
+    assert [m["ok"] for m in r["models"]] == [False, True]
+    assert "limit" in r["models"][0]["error"]
+    llm._cooldown.clear()

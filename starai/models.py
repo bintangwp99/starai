@@ -5,7 +5,7 @@ from dataclasses import dataclass, field, asdict
 SEVERITIES = ["critical", "high", "medium", "low", "info"]
 SEV_LABEL = {"critical": "Critical", "high": "High", "medium": "Medium", "low": "Low", "info": "Info"}
 MODULES = ["SAST", "DAST", "VA", "Pentest"]
-MODULE_LABEL = {"SAST": "SAST", "DAST": "DAST", "VA": "VA server", "Pentest": "Pentest"}
+MODULE_LABEL = {"SAST": "SAST", "DAST": "DAST", "VA": "VA aplikasi & server", "Pentest": "Pentest"}
 FIX_DAYS = {"critical": "7 hari", "high": "30 hari", "medium": "90 hari", "low": "Siklus rilis berikut", "info": "Opsional"}
 
 
@@ -16,7 +16,7 @@ class Finding:
     rule_id: str
     title: str
     severity: str          # critical | high | medium | low | info
-    location: str
+    location: str          # URL, berkas:baris, atau host:port
     evidence: str = ""
     description: str = ""
     remediation: str = ""
@@ -24,6 +24,12 @@ class Finding:
     status: str = "raw"    # raw | verified | false_positive
     ai_note: str = ""
     id: int | None = None
+    impact: str = ""
+    references: str = ""   # satu URL per baris
+    owasp: str = ""
+    cvss: str = ""
+    param: str = ""        # parameter / field yang terdampak
+    steps: str = ""        # langkah reproduksi
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -48,3 +54,7 @@ class ScanRequest:
     modules: list[str] = field(default_factory=list)
     mode: str = "hybrid"   # blackbox | greybox | whitebox | hybrid
     consent_by: str = ""
+    # Opsi non-rahasia (disimpan): kedalaman, level pentest, deskripsi kredensial, dsb.
+    options: dict = field(default_factory=dict)
+    # Kredensial (TIDAK disimpan): web auth, SSH, token git. Hanya di memori selama scan.
+    secrets: dict = field(default_factory=dict, repr=False)

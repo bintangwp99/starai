@@ -21,52 +21,68 @@ $env:OPENROUTER_API_KEY = "sk-or-..."
 
 Tanpa AI, aplikasi tetap jalan dengan triase heuristik (hapus duplikat, abaikan kode tes/contoh).
 
-## Modul
+## Modul (menu terpisah)
 
-| Modul | Tool eksternal (dipakai jika ada di PATH) | Cadangan bawaan |
+Setiap modul punya menu sendiri dengan form, kredensial, log langsung, dan riwayatnya. Dashboard dan laporan menggabungkan **hasil terbaru setiap modul** per proyek.
+
+| Menu | Yang diuji | Mesin |
 |---|---|---|
-| SAST | Semgrep, Gitleaks, Trivy fs | Aturan regex: SQLi, command injection, eval, hash lemah, TLS off, CORS, 8 pola secret |
-| DAST | Nuclei | Header keamanan, HTTPS, flag cookie, CORS, banner versi, berkas sensitif (.git, .env, actuator, dll.) |
-| VA server | Nmap `-sV` | TCP connect scan pada 35 port umum, banner grab, cek versi OpenSSH/Apache/nginx |
-| Pentest | – | Probe non-destruktif pada parameter URL: SQLi error-based, reflected XSS (canary), open redirect |
+| **SAST** | Pola kode berbahaya, secret bocor, dependensi ber-CVE, miskonfigurasi IaC/Dockerfile. Repo publik, repo privat (token Git, cabang opsional), atau folder di server. | Semgrep, Gitleaks, Trivy fs, aturan bawaan |
+| **DAST** | Crawler (link, form, sitemap/robots, endpoint API di bundle JavaScript untuk SPA), lalu di setiap halaman: header keamanan, CSP/HSTS, cookie, CORS (uji pantulan Origin), ±40 berkas sensitif (.env, .git, backup SQL, actuator, phpinfo), listing direktori, kebocoran stack trace, mixed content, source map, metode HTTP, CSRF, redirect HTTP→HTTPS, security.txt | Crawler StarAI, Nuclei (tanpa template CVE) |
+| **VA** (aplikasi + server) | **Server**: port dan versi layanan, CVE dari versi (NSE vulners), protokol/cipher TLS, sertifikat, algoritma SSH, FTP anonim, SMB signing, Redis/MongoDB/Memcached tanpa auth. **Audit SSH opsional** (baca-saja): OS EOL, update keamanan tertunda, reboot tertunda, sshd (root login, password auth), layanan DB di 0.0.0.0, firewall, fail2ban, auto-update, akun UID 0. **Aplikasi**: sertifikat & TLS 1.0/1.1, versi web server/PHP, library JS usang (jQuery, Bootstrap, AngularJS, lodash, moment, dll.) | Nmap + NSE, Nuclei `cve,eol,kev`, paramiko, pemeriksaan bawaan |
+| **Pentest** | Setiap parameter URL/form dan endpoint API: SQLi (error, boolean, time-based), XSS reflected, SSTI, path traversal/LFI, command injection (echo), open redirect, CRLF; kontrol akses (halaman di balik login dicoba tanpa login), API tanpa autentikasi/bocor PII, GraphQL introspection, JWT (alg none, exp), brute-force protection login | Mesin pentest StarAI, Nuclei `-dast` (level standar) |
 
-Status tool tampil di sidebar. Untuk hasil yang lebih lengkap, pasang tool eksternal, misalnya `pip install semgrep`, lalu unduh binary gitleaks/trivy/nuclei/nmap dan tambahkan ke PATH.
+Level pentest: **aman** (parameter URL saja) atau **standar** (+form POST, time-based SQLi, command injection, uji brute force 8x dengan username acak, Nuclei fuzzing). Semua payload non-destruktif.
+
+### Kredensial (scan terautentikasi)
+
+DAST dan Pentest mendukung: form login HTML (token CSRF diisi otomatis), login API JSON (token dari respons dipakai sebagai Bearer, cocok untuk SPA), cookie sesi, Bearer/JWT, header kustom, dan HTTP Basic. VA mendukung SSH (password atau private key). SAST mendukung token Git untuk repo privat.
+
+Kredensial **hanya ada di memori selama scan**. Database hanya menyimpan deskripsinya (mis. "Login form sebagai 'tester'"), dan nilai rahasia disensor dari bukti dan log. Gunakan akun uji, bukan akun admin produksi.
 
 ## Alur
 
-1. **Scan baru**: isi target (URL, folder repo, host), pilih modul dan mode, centang izin, lalu jalankan. Log tampil langsung.
-2. Semua temuan mentah dikirim ke provider AI yang dipilih untuk triase: true/false positive, kalibrasi severity, saran perbaikan. Secret disamarkan sebelum disimpan atau dikirim.
-3. **Skor risiko** 0–100 dihitung dari temuan terverifikasi (bobot Critical 20, High 8, Medium 3, Low 1, dengan saturasi), lalu dibandingkan dengan pindai sebelumnya.
-4. **Dashboard**: skor, temuan per modul, jumlah per severity, 3 prioritas minggu ini, tabel temuan yang bisa difilter.
-5. **Laporan**: pratinjau dan unduh PDF berisi ringkasan eksekutif, ruang lingkup dan metodologi, rincian temuan, serta roadmap remediasi.
+1. Buka menu modul, isi target (dan kredensial bila perlu), centang izin, lalu jalankan. Log tampil langsung.
+2. Temuan mentah ditriase AI (true/false positive, severity, dampak, perbaikan). Jika AI gagal, alasannya tampil di dashboard dan heuristik dipakai sebagai cadangan.
+3. Setiap temuan dilengkapi kategori OWASP Top 10 2021, CWE, estimasi CVSS v3.1, dampak, bukti, langkah reproduksi (perintah curl), rekomendasi, dan referensi (OWASP Cheat Sheet, CWE, NVD).
+4. Temuan bisa ditandai false positive atau valid secara manual; skor dihitung ulang otomatis.
+5. **Laporan PDF**: sampul, daftar isi, ringkasan eksekutif + grafik severity, ruang lingkup & batasan, metodologi per modul, definisi severity, tabel ringkasan, rincian per temuan (ID SAS-/DAS-/VA-/PEN-), roadmap remediasi, dan lampiran false positive. Tersedia per sesi (Riwayat) atau gabungan per proyek (Laporan).
 
 ## Struktur
 
 ```
 starai/
   main.py          API FastAPI + file statis
-  runner.py        orkestrasi scan (thread latar), skor risiko
+  runner.py        orkestrasi scan (thread latar), skor risiko, agregasi per proyek
   triage.py        triase dan ringkasan via LLM (+ cadangan heuristik)
-  llm.py           pilihan provider AI (Anthropic SDK + endpoint kompatibel OpenAI)
+  llm.py           provider AI, rantai model cadangan, diagnosis (Tes koneksi AI)
+  kb.py            basis pengetahuan: OWASP, dampak, referensi, estimasi CVSS per CWE
   report.py        PDF (fpdf2)
-  db.py            SQLite (data/starai.db)
-  scanners/        sast.py, dast.py, va.py, pentest.py
+  db.py            SQLite lokal / MySQL-MariaDB produksi
+  scanners/        web.py (login + crawler), sast.py, dast.py, va.py, hostaudit.py, pentest.py
   static/          index.html, app.js, style.css
 ```
 
 ## API
 
-- `POST /api/scans`: mulai scan (`project, target_url, repo_path, server_host, modules[], mode, consent, consent_by`)
-- `GET /api/scans`, `GET /api/scans/{id}`: status dan log
-- `GET /api/scans/{id}/findings`
-- `GET /api/scans/{id}/report.pdf`
-- `GET /api/tools`: tool yang terdeteksi
+- `POST /api/scans`: mulai scan (`project, modules[], target_url, repo_path, server_host, mode, depth, pentest_level, branch, web_auth{}, ssh{}, git_token, consent, consent_by`)
+- `GET /api/scans?module=`, `GET /api/scans/{id}`, `DELETE /api/scans/{id}`, `GET /api/scans/{id}/findings`, `GET /api/scans/{id}/report.pdf`
+- `PATCH /api/findings/{id}`: `{status: verified|false_positive, note}`
+- `GET /api/projects`, `GET /api/overview?project=`, `GET /api/report.pdf?project=`
+- `GET /api/tools`, `POST /api/ai/test`
 
-## Batasan MVP
+## Batasan
 
-- Login sudah ada, tapi belum ada pembagian peran (semua user setara).
-- DAST belum melakukan crawling mendalam atau scan terautentikasi (greybox dengan akun uji). OWASP ZAP bisa ditambahkan sebagai adapter berikutnya.
+- Belum ada pembagian peran (semua user setara).
+- Logika bisnis kompleks (IDOR antar-akun, alur pembayaran) tetap butuh pentest manual.
 - Scan berjalan di thread di dalam container app. Untuk beban besar, gunakan antrean (Celery/RQ) dan worker terpisah.
+
+### AI tidak jalan?
+
+Buka menu **Sistem & AI** lalu klik **Tes koneksi AI**. Penyebab yang paling sering:
+- `.env` diubah tetapi container tidak dibuat ulang. Jalankan `sudo docker compose up -d`, karena `restart` tidak membaca ulang `.env`.
+- Model gratis OpenRouter ditolak dengan pesan "data policy". Izinkan endpoint gratis di https://openrouter.ai/settings/privacy.
+- Kuota harian akun gratis habis (±50 request/hari tanpa kredit). StarAI otomatis pindah model; tambah kredit atau isi provider cadangan (mis. `auto-free,gemini:...`).
 
 ## Deploy ke VPS (Docker + nginx + HTTPS)
 
