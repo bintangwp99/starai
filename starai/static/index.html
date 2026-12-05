@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StarAI – Platform Keamanan Aplikasi</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<aside class="side">
+  <div class="brand">★ StarAI</div>
+  <nav>
+    <button data-view="dashboard" class="active">Dashboard</button>
+    <button data-view="scan">Scan baru</button>
+    <button data-view="report">Laporan</button>
+    <button data-view="history">Riwayat</button>
+  </nav>
+  <div class="tools" id="toolStatus"></div>
+</aside>
+
+<main>
+  <!-- DASHBOARD -->
+  <section id="view-dashboard" class="view active">
+    <header class="top">
+      <div>
+        <h1>Dashboard</h1>
+        <p class="muted" id="dashMeta">Belum ada scan.</p>
+      </div>
+      <select id="projectSelect"></select>
+    </header>
+    <div id="dashEmpty" class="empty">Belum ada scan selesai. Buka <a href="#" data-goto="scan">Scan baru</a> untuk memulai.</div>
+    <div id="dashBody" hidden>
+      <div class="grid g3">
+        <div class="card score">
+          <div class="ring" id="scoreRing"><span id="scoreNum">0</span><small>dari 100</small></div>
+          <div>
+            <h3 id="riskLabel">Risiko</h3>
+            <p class="muted" id="scoreDelta"></p>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Temuan per modul</h3>
+          <div id="moduleBars" class="bars"></div>
+        </div>
+        <div class="card">
+          <h3>Triase AI</h3>
+          <p id="aiFilter"></p>
+        </div>
+      </div>
+      <div class="sevrow" id="sevTiles"></div>
+      <div class="card">
+        <h3>Prioritas perbaikan minggu ini</h3>
+        <ol id="priorities"></ol>
+      </div>
+      <div class="card">
+        <div class="row-between">
+          <h3>Temuan</h3>
+          <div class="filters">
+            <select id="fModule"><option value="">Semua modul</option><option>SAST</option><option>DAST</option><option value="VA">VA server</option><option>Pentest</option></select>
+            <select id="fSev"><option value="">Semua severity</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option><option value="info">Info</option></select>
+            <label class="chk"><input type="checkbox" id="fFp"> tampilkan false positive</label>
+          </div>
+        </div>
+        <table class="tbl"><thead><tr><th>Severity</th><th>Temuan</th><th>Modul</th><th>Lokasi</th><th>Status</th></tr></thead>
+        <tbody id="findingRows"></tbody></table>
+      </div>
+    </div>
+  </section>
+
+  <!-- SCAN -->
+  <section id="view-scan" class="view">
+    <header class="top"><h1>Scan baru</h1></header>
+    <form id="scanForm" class="card form">
+      <h3>1. Target</h3>
+      <label>Nama proyek<input name="project" required placeholder="shop-api.contoh.id"></label>
+      <label>URL aplikasi (DAST & pentest)<input name="target_url" placeholder="https://shop-api.contoh.id"></label>
+      <label>Repositori (SAST): URL GitHub publik atau folder di server<input name="repo_path" placeholder="https://github.com/user/repo"></label>
+      <label>Host / IP server (VA)<input name="server_host" placeholder="10.0.3.12"></label>
+
+      <h3>2. Modul</h3>
+      <div class="checks">
+        <label class="chk"><input type="checkbox" name="modules" value="SAST" checked> SAST + secret scanning</label>
+        <label class="chk"><input type="checkbox" name="modules" value="DAST" checked> DAST</label>
+        <label class="chk"><input type="checkbox" name="modules" value="VA"> VA server</label>
+        <label class="chk"><input type="checkbox" name="modules" value="Pentest"> Pentest terpandu</label>
+      </div>
+
+      <h3>Mode pentest</h3>
+      <div class="checks">
+        <label class="chk"><input type="radio" name="mode" value="blackbox"> Blackbox</label>
+        <label class="chk"><input type="radio" name="mode" value="greybox"> Greybox</label>
+        <label class="chk"><input type="radio" name="mode" value="whitebox"> Whitebox</label>
+        <label class="chk"><input type="radio" name="mode" value="hybrid" checked> Hibrida</label>
+      </div>
+
+      <h3>3. Izin</h3>
+      <label>Nama penanggung jawab<input name="consent_by" placeholder="Nama lengkap"></label>
+      <label class="chk consent"><input type="checkbox" name="consent" id="consent"> Saya pemilik aset ini atau memegang izin tertulis untuk mengujinya.</label>
+      <div class="row-between">
+        <p class="muted" id="scanHint">Belum ada scan berjalan. Centang izin lalu jalankan.</p>
+        <button type="submit" class="primary" id="runBtn" disabled>Jalankan scan</button>
+      </div>
+      <p class="error" id="scanError"></p>
+    </form>
+    <div class="card" id="logCard" hidden>
+      <div class="row-between"><h3>Log scan <span id="logStatus" class="pill"></span></h3><button id="toDash" hidden>Lihat dashboard</button></div>
+      <pre id="logBox"></pre>
+    </div>
+  </section>
+
+  <!-- REPORT -->
+  <section id="view-report" class="view">
+    <header class="top">
+      <div><h1>Laporan</h1><p class="muted">Pratinjau laporan. PDF dibuat di server dari hasil scan terpilih.</p></div>
+      <a class="primary btn" id="pdfBtn" href="#">Unduh PDF</a>
+    </header>
+    <article class="card paper" id="reportPaper"><p class="muted">Pilih scan yang sudah selesai.</p></article>
+  </section>
+
+  <!-- HISTORY -->
+  <section id="view-history" class="view">
+    <header class="top"><h1>Riwayat scan</h1></header>
+    <div class="card"><table class="tbl"><thead><tr><th>#</th><th>Proyek</th><th>Modul</th><th>Mulai</th><th>Status</th><th>Skor</th><th></th></tr></thead>
+    <tbody id="historyRows"></tbody></table></div>
+  </section>
+</main>
+
+<dialog id="findingDlg"><div id="findingDetail"></div><form method="dialog"><button>Tutup</button></form></dialog>
+<script src="/static/app.js"></script>
+</body>
+</html>
