@@ -129,7 +129,8 @@ def gitleaks_scan(root: Path, log: Log) -> list[Finding]:
     fd, report = tempfile.mkstemp(suffix=".json")
     os.close(fd)
     try:
-        run_tool(["gitleaks", "detect", "--source", str(root), "--report-format", "json",
+        # --no-git: pindai isi folder (repo hasil clone dangkal maupun folder biasa)
+        run_tool(["gitleaks", "detect", "--no-git", "--source", str(root), "--report-format", "json",
                   "--report-path", report, "--no-banner", "--redact"], timeout=900)
         data = json.loads(Path(report).read_text(encoding="utf-8") or "[]")
     finally:

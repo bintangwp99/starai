@@ -69,7 +69,10 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8800/api/scans)" = "401"
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8081/)" = "200"
           test "$(docker compose exec -T app python -m starai.admin jumlah-user | tr -d '[:space:]')" = "0"
-          docker compose exec -T app nmap --version | head -1
+          for t in nmap gitleaks trivy nuclei; do docker compose exec -T app sh -c "command -v $t" || { echo "$t tidak ada"; exit 1; }; done
+          docker compose exec -T app gitleaks version
+          docker compose exec -T app trivy --version | head -1
+          docker compose exec -T app nuclei -version 2>&1 | tail -1
       - name: Log jika gagal
         if: failure()
         run: docker compose logs --tail 100

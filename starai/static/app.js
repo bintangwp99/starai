@@ -25,6 +25,7 @@ function show(view) {
   document.querySelectorAll(".side nav button").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
   if (view === "history") renderHistory();
   if (view === "report") renderReport();
+  if (location.hash !== `#${view}`) history.replaceState(null, "", `#${view}`);
 }
 document.querySelectorAll(".side nav button").forEach((b) => b.onclick = () => show(b.dataset.view));
 document.addEventListener("click", (e) => { const g = e.target.closest("[data-goto]"); if (g) { e.preventDefault(); show(g.dataset.goto); } });
@@ -32,10 +33,10 @@ document.addEventListener("click", (e) => { const g = e.target.closest("[data-go
 // ---------- status tool ----------
 async function loadTools() {
   const t = await api("/api/tools");
-  $("#toolStatus").innerHTML = `<div><b>Mesin pindai</b></div>` +
-    Object.entries(t.external).map(([k, v]) => `<div>${k}<span class="${v ? "on" : "off"}">${v ? "aktif" : "bawaan"}</span></div>`).join("") +
-    `<div title="${esc(t.ai.active ? t.ai.model : t.ai.reason || "")}">Triase AI<span class="${t.ai.active ? "on" : "off"}">${t.ai.active ? esc(t.ai.provider) : "heuristik"}</span></div>` +
-    `<div>Database<span class="on">${t.database}</span></div>`;
+  $("#toolStatus").innerHTML = `<div>Mesin pindai</div>` +
+    Object.entries(t.external).map(([k, v]) => `<div title="${v ? "Terpasang" : "Tidak terpasang, memakai pemeriksaan bawaan"}">${k}<span class="${v ? "on" : "off"}">${v ? "online" : "bawaan"}</span></div>`).join("") +
+    `<div title="${esc(t.ai.active ? t.ai.model : t.ai.reason || "")}">Triase AI<span class="${t.ai.active ? "on" : "off"}">${t.ai.active ? esc(t.ai.provider) : "off"}</span></div>` +
+    `<div>Database<span class="on">${esc(t.database)}</span></div>`;
 }
 
 // ---------- dashboard ----------
@@ -195,4 +196,7 @@ $("#historyRows").onclick = async (e) => {
 $("#logoutBtn").onclick = async () => { await fetch("/api/logout", { method: "POST" }); location.href = "/login"; };
 api("/api/me").then((m) => $("#whoami").textContent = m.username);
 loadTools();
-loadScans();
+loadScans().then(() => {
+  const v = location.hash.slice(1);
+  if (["dashboard", "scan", "report", "history"].includes(v)) show(v);
+});
