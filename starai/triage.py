@@ -95,52 +95,58 @@ def _heuristic_summary(verified: list[Finding], counts: dict, score: int) -> dic
 
 
 # ---------- API publik ----------
-def triage(findings: list[Finding], log) -> bool:
-    """Mengisi status/severity/ai_note/remediation pada tiap temuan. Return True jika memakai AI."""
+def triage(findings: list[Finding], log) -> list[str]:
+    """Mengisi status/severity/ai_note/remediation pada tiap temuan.
+
+    Return daftar model AI yang benar-benar dipakai (kosong = seluruhnya heuristik).
+    Jika satu kelompok temuan gagal di semua model, hanya kelompok itu yang memakai heuristik.
+    """
+    used: list[str] = []
     if not findings:
-        return False
-    cfg = llm.config()
-    if cfg is None:
+        return used
+    models = llm.chain()
+    if not models:
         log(f"AI tidak aktif ({llm.status().get('reason', '')}): triase heuristik")
         _heuristic(findings)
-        return False
-    log(f"Triase AI memakai {cfg['provider']} / {cfg['model']}")
-    try:
-        for start in range(0, len(findings), CHUNK):
-            chunk = findings[start:start + CHUNK]
-            payload = [
-                {"idx": start + i, "module": f.module, "tool": f.tool, "rule": f.rule_id, "title": f.title,
-                 "severity": f.severity, "location": f.location, "evidence": f.evidence[:300], "cwe": f.cwe}
-                for i, f in enumerate(chunk)
-            ]
-            log(f"Triase AI: temuan {start + 1}-{start + len(chunk)} dari {len(findings)}")
+        return used
+    log(f"Triase AI: {len(models)} model tersedia, mulai dari {models[0]['provider']}:{models[0]['model']}")
+    for start in range(0, len(findings), CHUNK):
+        chunk = findings[start:start + CHUNK]
+        payload = [
+            {"idx": start + i, "module": f.module, "tool": f.tool, "rule": f.rule_id, "title": f.title,
+             "severity": f.severity, "location": f.location, "evidence": f.evidence[:300], "cwe": f.cwe}
+            for i, f in enumerate(chunk)
+        ]
+        log(f"Triase AI: temuan {start + 1}-{start + len(chunk)} dari {len(findings)}")
+        try:
             data = llm.ask_json(SYSTEM, "Triase temuan berikut. Kembalikan satu item untuk setiap idx.\n\n"
-                        + json.dumps(payload, ensure_ascii=False), TRIAGE_SCHEMA, cfg)
-            for item in data["items"]:
-                i = item.get("idx")
-                if not isinstance(i, int) or item.get("severity") not in SEVERITIES:
-                    continue
-                if not (start <= i < start + len(chunk)):
-                    continue
-                f = findings[i]
-                f.status = "false_positive" if item.get("verdict") == "false_positive" else "verified"
-                f.severity = item["severity"]
-                f.ai_note = str(item.get("reason", ""))[:1000]
-                if item.get("remediation"):
-                    f.remediation = str(item["remediation"])[:1000]
-            for f in chunk:  # item yang terlewat tetap dianggap terverifikasi
-                if f.status == "raw":
-                    f.status = "verified"
-        return True
-    except Exception as e:  # noqa: BLE001
-        log(f"Triase AI gagal ({e}); pakai heuristik")
-        _heuristic(findings)
-        return False
+                                + json.dumps(payload, ensure_ascii=False), TRIAGE_SCHEMA, log=log, used=used)
+        except Exception as e:  # noqa: BLE001
+            log(f"Triase AI gagal untuk kelompok ini ({e}); pakai heuristik")
+            _heuristic(chunk)
+            continue
+        for item in data.get("items", []):
+            if not isinstance(item, dict):
+                continue
+            i = item.get("idx")
+            if not isinstance(i, int) or item.get("severity") not in SEVERITIES:
+                continue
+            if not (start <= i < start + len(chunk)):
+                continue
+            f = findings[i]
+            f.status = "false_positive" if item.get("verdict") == "false_positive" else "verified"
+            f.severity = item["severity"]
+            f.ai_note = str(item.get("reason", ""))[:1000]
+            if item.get("remediation"):
+                f.remediation = str(item["remediation"])[:1000]
+        for f in chunk:  # item yang terlewat tetap dianggap terverifikasi
+            if f.status == "raw":
+                f.status = "verified"
+    return used
 
 
-def summarize(verified: list[Finding], counts: dict, score: int, ctx: dict, use_ai: bool, log) -> dict:
-    cfg = llm.config() if use_ai else None
-    if cfg is None or not verified:
+def summarize(verified: list[Finding], counts: dict, score: int, ctx: dict, used: list[str], log) -> dict:
+    if not used or not verified:
         return _heuristic_summary(verified, counts, score)
     top = sorted(verified, key=lambda f: SEVERITIES.index(f.severity))[:40]
     payload = {
@@ -151,10 +157,10 @@ def summarize(verified: list[Finding], counts: dict, score: int, ctx: dict, use_
     try:
         log("AI menyusun ringkasan eksekutif dan roadmap")
         data = llm.ask_json(SYSTEM,
-                    "Susun laporan untuk manajemen: executive_summary (3-4 kalimat, sebut jumlah per severity dan skor), "
-                    "priorities (tepat 3 tindakan perbaikan paling penting minggu ini, tiap satu kalimat), "
-                    "roadmap_quick (1 minggu), roadmap_medium (1 bulan), roadmap_long (kuartal).\n\n"
-                    + json.dumps(payload, ensure_ascii=False), SUMMARY_SCHEMA, cfg)
+                            "Susun laporan untuk manajemen: executive_summary (3-4 kalimat, sebut jumlah per severity dan skor), "
+                            "priorities (tepat 3 tindakan perbaikan paling penting minggu ini, tiap satu kalimat), "
+                            "roadmap_quick (1 minggu), roadmap_medium (1 bulan), roadmap_long (kuartal).\n\n"
+                            + json.dumps(payload, ensure_ascii=False), SUMMARY_SCHEMA, log=log, used=used)
         data["priorities"] = [str(p) for p in data.get("priorities", [])][:3]
         return data
     except Exception as e:  # noqa: BLE001

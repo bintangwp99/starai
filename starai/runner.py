@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 import threading
 
-from . import db, llm, triage
+from . import db, triage
 from .models import SEVERITIES, Finding, ScanRequest
 from .scanners import dast, pentest, sast, va
 
@@ -35,13 +35,12 @@ def _run(scan_id: int, req: ScanRequest) -> None:
                 log(f"Modul {mod} gagal: {e}")
         log(f"Total {len(raw)} temuan mentah")
 
-        used_ai = triage.triage(raw, log)
-        cfg = llm.config()
+        used_models = triage.triage(raw, log)
         verified = [f for f in raw if f.status == "verified"]
         counts = {s: sum(1 for f in verified if f.severity == s) for s in SEVERITIES}
         score = risk_score(verified)
         prev = db.previous_score(req.project, scan_id)
-        summary = triage.summarize(verified, counts, score, req.__dict__, used_ai, log)
+        summary = triage.summarize(verified, counts, score, req.__dict__, used_models, log)
         summary.update({
             "counts": counts,
             "by_module": {m: sum(1 for f in verified if f.module == m) for m in ("SAST", "DAST", "VA", "Pentest")},
@@ -50,8 +49,8 @@ def _run(scan_id: int, req: ScanRequest) -> None:
             "verified_total": len(verified),
             "risk_label": risk_label(score),
             "previous_score": prev,
-            "ai_triage": used_ai,
-            "ai_engine": f"{cfg['provider']} / {cfg['model']}" if used_ai and cfg else "",
+            "ai_triage": bool(used_models),
+            "ai_engine": ", ".join(used_models),
         })
         db.save_findings(scan_id, raw)
         db.finish_scan(scan_id, "done", score, summary)

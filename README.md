@@ -105,13 +105,31 @@ Edit `/opt/starai/.env` di VPS (format lengkap di [.env.example](.env.example)),
 | `ollama` | `OLLAMA_BASE_URL` (tanpa key) | wajib, nama model hasil `ollama pull` |
 | `none` | - | triase heuristik saja |
 
-Contoh OpenRouter:
+### Akun gratisan: rantai model cadangan
+
+`STARAI_AI_MODEL` bisa berisi **banyak model dipisah koma**. Jika model pertama kena limit (429), kuota harian habis, error, model hilang, atau jawabannya bukan JSON valid, StarAI otomatis mencoba model berikutnya. Model yang kena limit diistirahatkan sementara (sesuai `Retry-After`, 1 jam untuk limit harian), sehingga permintaan berikutnya langsung memakai model yang masih tersedia.
+
+Cara paling mudah dengan OpenRouter gratis:
 
 ```
 STARAI_AI_PROVIDER=openrouter
-STARAI_AI_MODEL=vendor/nama-model
+STARAI_AI_MODEL=auto-free
 OPENROUTER_API_KEY=sk-or-...
 ```
+
+`auto-free` mengambil daftar model gratis OpenRouter secara langsung (cache 6 jam), lalu mengurutkannya. Model besar yang kuat untuk analisis kode dan keamanan ditaruh di depan (Nemotron Ultra, Nemotron Super, Gemma 4 31B, ERNIE 5.5), dan `openrouter/free` dipakai sebagai cadangan terakhir. Model musik, model *stealth* (umumnya mencatat prompt), dan model yang terlalu kecil disaring keluar.
+
+Tambahkan provider lain sebagai cadangan jika semua model OpenRouter gratis sedang limit, misalnya free tier Gemini:
+
+```
+STARAI_AI_MODEL=auto-free,gemini:NAMA_MODEL_GEMINI
+GEMINI_API_KEY=...
+```
+
+Catatan akun gratis:
+- Model gratis punya batas per menit dan per hari. Jika semua model dalam rantai habis, scan tetap selesai dengan triase heuristik, dan log scan mencatat model mana yang gagal beserta alasannya.
+- Penyedia model gratis bisa menyimpan prompt. Secret sudah disamarkan sebelum dikirim, tetapi lokasi file dan potongan kode tetap ikut terkirim. Untuk aset yang sensitif, pakai model berbayar atau Ollama lokal.
+- Laporan mencantumkan model yang benar-benar dipakai.
 
 Provider yang aktif terlihat di sidebar (arahkan kursor untuk melihat modelnya). Jika provider gagal atau jawabannya bukan JSON valid, scan tetap selesai memakai triase heuristik dan alasannya tercatat di log scan.
 

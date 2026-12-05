@@ -90,5 +90,90 @@ def test_triage_falls_back_to_heuristic_on_llm_error(clean_env, monkeypatch):
 
     monkeypatch.setattr(llm, "ask_json", boom)
     fs = [Finding("SAST", "t", "r", "judul", "high", "app/x.py:1")]
-    assert triage.triage(fs, lambda m: None) is False
+    assert triage.triage(fs, lambda m: None) == []
     assert fs[0].status == "verified"
+
+
+def _ok(content='{"a": 1}'):
+    return httpx.Response(200, json={"choices": [{"message": {"content": content}, "finish_reason": "stop"}]})
+
+
+def test_chain_parses_providers_and_multiple_models(clean_env):
+    clean_env.setenv("STARAI_AI_PROVIDER", "openrouter")
+    clean_env.setenv("OPENROUTER_API_KEY", "k")
+    clean_env.setenv("GEMINI_API_KEY", "g")
+    clean_env.setenv("STARAI_AI_MODEL", "vendor/a:free, gemini:model-g, vendor/b, qwen:tanpa-key")
+    names = [(c["provider"], c["model"]) for c in llm.chain()]
+    # qwen dilewati karena DASHSCOPE_API_KEY kosong; ":free" bukan prefix provider
+    assert names == [("openrouter", "vendor/a:free"), ("gemini", "model-g"), ("openrouter", "vendor/b")]
+
+
+def test_falls_back_on_rate_limit_and_sets_cooldown(clean_env):
+    clean_env.setenv("STARAI_AI_PROVIDER", "openrouter")
+    clean_env.setenv("OPENROUTER_API_KEY", "k")
+    clean_env.setenv("STARAI_AI_MODEL", "m/limit-satu,m/bagus")
+    llm._cooldown.clear()
+    seen = []
+
+    def handler(request):
+        model = json.loads(request.content)["model"]
+        seen.append(model)
+        if model == "m/limit-satu":
+            return httpx.Response(429, headers={"retry-after": "120"}, text="rate limited")
+        return _ok('{"a": 7}')
+
+    used = []
+    out = llm.ask_json("s", "p", SCHEMA, transport=httpx.MockTransport(handler), used=used)
+    assert out == {"a": 7} and used == ["openrouter:m/bagus"]
+    assert llm._cooldown["openrouter:m/limit-satu"] > 0
+    # panggilan berikutnya langsung melewati model yang sedang cooldown
+    seen.clear()
+    llm.ask_json("s", "p", SCHEMA, transport=httpx.MockTransport(handler))
+    assert seen == ["m/bagus"]
+    llm._cooldown.clear()
+
+
+def test_falls_back_on_invalid_json_and_upstream_error(clean_env):
+    clean_env.setenv("STARAI_AI_PROVIDER", "openrouter")
+    clean_env.setenv("OPENROUTER_API_KEY", "k")
+    clean_env.setenv("STARAI_AI_MODEL", "m/ngawur,m/error,m/ok")
+    llm._cooldown.clear()
+
+    def handler(request):
+        model = json.loads(request.content)["model"]
+        if model == "m/ngawur":
+            return _ok("maaf saya tidak bisa")
+        if model == "m/error":
+            return httpx.Response(200, json={"error": {"code": 502, "message": "upstream down"}})
+        return _ok('<think>hmm</think>{"a": 3}')
+
+    assert llm.ask_json("s", "p", SCHEMA, transport=httpx.MockTransport(handler)) == {"a": 3}
+    llm._cooldown.clear()
+
+
+def test_all_models_fail_raises(clean_env):
+    clean_env.setenv("STARAI_AI_PROVIDER", "openrouter")
+    clean_env.setenv("OPENROUTER_API_KEY", "k")
+    clean_env.setenv("STARAI_AI_MODEL", "m/x,m/y")
+    llm._cooldown.clear()
+    t = httpx.MockTransport(lambda r: httpx.Response(503, text="down"))
+    with pytest.raises(llm.LLMError, match="semua model gagal"):
+        llm.ask_json("s", "p", SCHEMA, transport=t)
+    llm._cooldown.clear()
+
+
+def test_auto_free_lists_only_free_text_models(monkeypatch):
+    monkeypatch.setattr(llm, "_free_cache", (0.0, []))
+    catalog = {"data": [
+        {"id": "openrouter/free", "pricing": {"prompt": "0", "completion": "0"}, "context_length": 200000},
+        {"id": "vendor/besar:free", "pricing": {"prompt": "0", "completion": "0"}, "context_length": 500000},
+        {"id": "nvidia/nemotron-3-ultra-x:free", "pricing": {"prompt": "0", "completion": "0"}, "context_length": 100},
+        {"id": "vendor/berbayar", "pricing": {"prompt": "0.000001", "completion": "0.000002"}, "context_length": 900000},
+        {"id": "google/lyria-x", "pricing": {"prompt": "0", "completion": "0"}, "context_length": 900000},
+        {"id": "stealth/rahasia", "pricing": {"prompt": "0", "completion": "0"}, "context_length": 900000},
+        {"id": "vendor/gambar:free", "pricing": {"prompt": "0", "completion": "0"},
+         "architecture": {"output_modalities": ["image"]}},
+    ]}
+    t = httpx.MockTransport(lambda r: httpx.Response(200, json=catalog))
+    ids = llm.free_openrouter_models(transport=t)
+    assert ids == ["nvidia/nemotron-3-ultra-x:free", "vendor/besar:free", "openrouter/free"]
