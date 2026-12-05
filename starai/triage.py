@@ -61,6 +61,8 @@ SUMMARY_SCHEMA = {
 
 
 def _client():
+    if os.environ.get("STARAI_AI", "1") == "0":
+        return None
     try:
         import anthropic
     except ImportError:

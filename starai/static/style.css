@@ -63,3 +63,9 @@ pre#logBox { background: #14121f; color: #d6d3e6; padding: 14px; border-radius: 
 dialog { border: 0; border-radius: 14px; max-width: 680px; width: 92vw; padding: 24px; }
 dialog::backdrop { background: rgba(20, 18, 31, .45); }
 @media (max-width: 900px) { body { flex-direction: column; } .side { width: auto; height: auto; position: static; } .g3, .sevrow { grid-template-columns: 1fr 1fr; } main { padding: 18px; } }
+body.auth { align-items: center; justify-content: center; }
+.auth-card { width: 360px; display: flex; flex-direction: column; gap: 10px; }
+.auth-card label { display: flex; flex-direction: column; gap: 4px; font-weight: 500; }
+.brand.dark { color: var(--accent); padding: 0; }
+.who { font-size: 12px; color: #c8c6d6; padding: 0 8px; display: flex; justify-content: space-between; align-items: center; }
+.who button { background: none; border: 1px solid #3a3550; color: #c8c6d6; padding: 3px 8px; font-size: 12px; }

@@ -62,11 +62,13 @@ starai/
 
 ## Batasan MVP
 
-- Belum ada login atau multi-user. Jalankan hanya di `127.0.0.1` atau di belakang autentikasi.
+- Login sudah ada, tapi belum ada pembagian peran (semua user setara).
 - DAST belum melakukan crawling mendalam atau scan terautentikasi (greybox dengan akun uji). OWASP ZAP bisa ditambahkan sebagai adapter berikutnya.
 - Scan berjalan di thread dalam proses. Untuk produksi, gunakan antrean (Celery/RQ) dan worker terisolasi.
 
-## Pasang di VPS (Ubuntu, sama dengan VPS STARJASTIP)
+## Deploy ke VPS (nginx + HTTPS + MariaDB + phpMyAdmin)
+
+**Sebelumnya:** buat A record DNS subdomain (misalnya `starai.domainanda.com`) yang mengarah ke IP VPS. Jika memakai Cloudflare, set ke *DNS only* (awan abu-abu) selama pemasangan pertama.
 
 Login ke VPS (Termius), lalu jalankan:
 
@@ -75,13 +77,37 @@ curl -fsSL https://raw.githubusercontent.com/bintangwp99/starai/main/pasang-vps.
 sudo bash pasang-starai.sh
 ```
 
-Skrip ini memasang StarAI sebagai layanan systemd `starai` di `/opt/starai` (user khusus `starai`, plus nmap dan semgrep). Layanan lain seperti `wa-bot` dan firewall tidak diubah. Aplikasi hanya mendengarkan di `127.0.0.1:8800` karena belum punya fitur login, jadi tidak terbuka ke internet. Buka lewat SSH tunnel:
+Skrip akan menanyakan subdomain, email Let's Encrypt, API key Anthropic (opsional), dan akun admin StarAI. Setelah itu:
 
-- **Termius**: Port Forwarding → Local rule, port lokal `8800`, tujuan `127.0.0.1:8800`, host = VPS. Setelah tunnel aktif, buka http://localhost:8800.
-- **Terminal**: `ssh -L 8800:127.0.0.1:8800 user@IP-VPS`
+| Komponen | Detail |
+|---|---|
+| nginx | `https://subdomain` dengan reverse proxy ke `127.0.0.1:8800`, HTTPS Let's Encrypt (perpanjangan otomatis), header keamanan, dan rate limit login |
+| MariaDB | database `starai`, user `starai` (password acak), hanya bisa diakses dari localhost |
+| phpMyAdmin | `https://subdomain/pma-xxxxx/` (alamat acak) dengan 2 lapis login: password nginx lalu login MySQL |
+| Aplikasi | layanan systemd `starai`, user khusus, batas RAM 1 GB |
+| Keamanan | ufw ditambah port 80/443, fail2ban untuk password nginx, wa-bot tidak disentuh |
 
-Untuk update setelah ada `git push`, jalankan ulang `sudo bash pasang-starai.sh`.
+Semua password tersimpan di VPS: `sudo cat /root/starai-kredensial.txt`.
 
-Di VPS, isi kolom repositori SAST dengan URL GitHub publik, misalnya `https://github.com/bintangwp99/starjastip`. Repo akan di-clone sementara lalu dihapus setelah scan.
+## CI/CD (GitHub Actions)
+
+File [.github/workflows/ci-cd.yml](.github/workflows/ci-cd.yml):
+
+1. **CI**: setiap push dan pull request menjalankan pytest di SQLite **dan** MariaDB, pemeriksaan sintaks JS, dan shellcheck.
+2. **CD**: jika tes lolos di `main`, Actions masuk ke VPS lewat SSH sebagai `starai-deploy`, lalu menjalankan `git pull`, `pip install`, restart, dan health check. Jika gagal, otomatis kembali ke versi sebelumnya.
+
+Pengaturan sekali saja: di akhir `pasang-starai.sh` ditampilkan nilai untuk GitHub. Masukkan di **Settings → Secrets and variables → Actions**:
+
+- Secrets: `VPS_HOST`, `VPS_PORT`, `VPS_KNOWN_HOSTS`, `VPS_SSH_KEY`
+- Variable: `STARAI_URL` (misalnya `https://starai.domainanda.com`)
+
+SSH key deploy dibatasi di VPS dengan *forced command*: kunci ini hanya bisa menjalankan skrip deploy, tanpa shell dan tanpa port forwarding. Jika private key-nya hilang, jalankan `sudo bash pasang-starai.sh --kunci-baru`.
+
+Selama secret belum diisi, job deploy dilewati dengan peringatan dan tes tetap berjalan.
+
+## Akun
+
+- Lokal (`run.bat`): saat pertama dibuka, halaman login menawarkan pembuatan akun admin. Fitur ini hanya bisa dipakai dari 127.0.0.1.
+- Server: `sudo -u starai bash -c 'cd /opt/starai && set -a && . ./.env && .venv/bin/python -m starai.admin buat-user NAMA'` (untuk user baru atau ganti password).
 
 Catatan: banyak penyedia VPS melarang pemindaian ke host pihak ketiga. Pindai hanya aset Anda sendiri.

@@ -59,8 +59,8 @@ def _run(scan_id: int, req: ScanRequest) -> None:
         db.finish_scan(scan_id, "failed", None, None)
 
 
-def start(req: ScanRequest) -> int:
-    scan_id = db.create_scan(req)
+def start(req: ScanRequest, created_by: str = "") -> int:
+    scan_id = db.create_scan(req, created_by)
     db.append_log(scan_id, f"Izin pengujian dikonfirmasi oleh {req.consent_by}. Mode: {req.mode}")
     threading.Thread(target=_run, args=(scan_id, req), daemon=True).start()
     return scan_id

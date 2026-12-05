@@ -10,6 +10,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const sevVar = (s) => `--c: var(--${s})`;
 const api = async (path, opts) => {
   const r = await fetch(path, opts);
+  if (r.status === 401) { location.href = "/login"; throw new Error("Sesi berakhir"); }
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
   return r.json();
 };
@@ -33,7 +34,8 @@ async function loadTools() {
   const t = await api("/api/tools");
   $("#toolStatus").innerHTML = `<div><b>Mesin pindai</b></div>` +
     Object.entries(t.external).map(([k, v]) => `<div>${k}<span class="${v ? "on" : "off"}">${v ? "aktif" : "bawaan"}</span></div>`).join("") +
-    `<div>Triase AI<span class="${t.ai ? "on" : "off"}">${t.ai ? "Claude" : "heuristik"}</span></div>`;
+    `<div>Triase AI<span class="${t.ai ? "on" : "off"}">${t.ai ? "Claude" : "heuristik"}</span></div>` +
+    `<div>Database<span class="on">${t.database}</span></div>`;
 }
 
 // ---------- dashboard ----------
@@ -190,5 +192,7 @@ $("#historyRows").onclick = async (e) => {
   await loadScans(Number(b.dataset.open)); show("dashboard");
 };
 
+$("#logoutBtn").onclick = async () => { await fetch("/api/logout", { method: "POST" }); location.href = "/login"; };
+api("/api/me").then((m) => $("#whoami").textContent = m.username);
 loadTools();
 loadScans();

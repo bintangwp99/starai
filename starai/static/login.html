@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Masuk – StarAI</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="auth">
+  <form class="card auth-card" id="loginForm">
+    <div class="brand dark">★ StarAI</div>
+    <h1 id="authTitle">Masuk</h1>
+    <p class="muted" id="authHint">Platform keamanan aplikasi</p>
+    <label>Username<input name="username" autocomplete="username" required maxlength="64"></label>
+    <label>Password<input name="password" type="password" autocomplete="current-password" required maxlength="200"></label>
+    <label id="pw2Row" hidden>Ulangi password<input name="password2" type="password" autocomplete="new-password" maxlength="200"></label>
+    <button class="primary" type="submit" id="authBtn">Masuk</button>
+    <p class="error" id="authError"></p>
+  </form>
+  <script src="/static/login.js"></script>
+</body>
+</html>

@@ -1,0 +1,100 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tes (${{ matrix.db }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        db: [sqlite, mysql]
+    services:
+      mariadb:
+        image: mariadb:11
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: starai_test
+          MARIADB_USER: starai
+          MARIADB_PASSWORD: starai
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Pasang dependensi
+        run: pip install -r requirements-dev.txt
+      - name: Cek sintaks skrip
+        run: |
+          node --check starai/static/app.js
+          node --check starai/static/login.js
+          bash -n pasang-vps.sh
+          bash -n deploy/starai-deploy.sh
+          shellcheck -S error pasang-vps.sh deploy/starai-deploy.sh
+      - name: Tes
+        env:
+          STARAI_DB_URL: ${{ matrix.db == 'mysql' && 'mysql://starai:starai@127.0.0.1:3306/starai_test' || '' }}
+        run: python -m pytest -q
+
+  deploy:
+    name: Deploy ke VPS
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ vars.STARAI_URL }}
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    steps:
+      - name: Cek secret
+        id: cek
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+        run: |
+          if [ -z "$VPS_HOST" ]; then
+            echo "::warning::Secret VPS_HOST belum diisi, deploy dilewati. Lihat README bagian CI/CD."
+            echo "lewati=1" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Deploy lewat SSH
+        if: steps.cek.outputs.lewati != '1'
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          # Kunci ini dibatasi di VPS: hanya bisa menjalankan /usr/local/sbin/starai-deploy
+          ssh -i ~/.ssh/deploy_key -p "${VPS_PORT:-22}" \
+            -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 \
+            starai-deploy@"$VPS_HOST" deploy
+      - name: Cek aplikasi tayang
+        if: steps.cek.outputs.lewati != '1' && vars.STARAI_URL != ''
+        run: |
+          for i in $(seq 1 10); do
+            curl -fsS "${{ vars.STARAI_URL }}/healthz" && exit 0
+            sleep 3
+          done
+          exit 1
+      - name: Bersihkan kunci
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
