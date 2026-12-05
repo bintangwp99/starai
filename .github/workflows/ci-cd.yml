@@ -58,7 +58,7 @@ jobs:
       - name: Siapkan .env uji
         run: |
           cp .env.example .env
-          sed -i -e 's/^DB_PASSWORD=.*/DB_PASSWORD=uji-db-123/' -e 's/^DB_ROOT_PASSWORD=.*/DB_ROOT_PASSWORD=uji-root-123/' -e 's/^WITH_SEMGREP=.*/WITH_SEMGREP=0/' -e 's/^STARAI_AI_PROVIDER=.*/STARAI_AI_PROVIDER=none/' .env
+          sed -i -e 's/^DB_PASSWORD=.*/DB_PASSWORD=uji-db-123/' -e 's/^DB_ROOT_PASSWORD=.*/DB_ROOT_PASSWORD=uji-root-123/' -e 's/^WITH_SEMGREP=.*/WITH_SEMGREP=0/' -e 's/^WITH_ZAP=.*/WITH_ZAP=0/' -e 's/^WITH_WAPITI=.*/WITH_WAPITI=0/' -e 's/^STARAI_AI_PROVIDER=.*/STARAI_AI_PROVIDER=none/' .env
           docker compose config --quiet
       - name: Build & jalankan
         run: docker compose up -d --build
@@ -69,7 +69,7 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8800/api/scans)" = "401"
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8081/)" = "200"
           test "$(docker compose exec -T app python -m starai.admin jumlah-user | tr -d '[:space:]')" = "0"
-          for t in nmap gitleaks trivy nuclei osv-scanner dalfox nikto testssl bandit sqlmap ssh-audit wapiti; do docker compose exec -T app sh -c "command -v $t" || { echo "$t tidak ada"; exit 1; }; done
+          for t in nmap gitleaks trivy nuclei osv-scanner dalfox nikto testssl bandit sqlmap ssh-audit ffuf arjun commix; do docker compose exec -T app sh -c "command -v $t" || { echo "$t tidak ada"; exit 1; }; done
           docker compose exec -T app osv-scanner --version | head -1 || true
           docker compose exec -T app dalfox --version || true
           docker compose exec -T app nikto -Version | head -3 || true
@@ -77,7 +77,9 @@ jobs:
           docker compose exec -T app sqlmap --version || true
           docker compose exec -T app bandit --version | head -1 || true
           docker compose exec -T app ssh-audit --help | head -2 || true
-          docker compose exec -T app wapiti --version || true
+          docker compose exec -T app ffuf -V || true
+          docker compose exec -T app arjun --help | head -2 || true
+          docker compose exec -T app commix --version || true
           docker compose exec -T app gitleaks version
           docker compose exec -T app trivy --version | head -1
           docker compose exec -T app nuclei -version 2>&1 | tail -1

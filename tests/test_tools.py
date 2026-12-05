@@ -12,7 +12,7 @@ def fake_tool(monkeypatch, outputs: dict, files: dict | None = None, calls: list
         if calls is not None:
             calls.append((args, env))
         name = args[0]
-        for flag in ("-o", "--jsonfile", "-output"):
+        for flag in ("-o", "--jsonfile", "-output", "-oJ", "-quickout"):
             if flag in args and files and name in files:
                 Path(args[args.index(flag) + 1]).write_text(files[name], encoding="utf-8")
         return outputs.get(name, (0, "", ""))
@@ -181,3 +181,52 @@ def test_invalid_base_url_is_ignored(monkeypatch):
     assert "STARAI_AI_BASE_URL" in llm.base_url_warning()
     monkeypatch.setenv("STARAI_AI_BASE_URL", "# komentar")
     assert llm.chain(expand_free=False)[0]["base"] == "https://openrouter.ai/api/v1"
+
+
+def test_ffuf_parser(monkeypatch):
+    rep = {"results": [
+        {"url": "https://app.test/admin", "status": 200, "length": 500},
+        {"url": "https://app.test/api/orders", "status": 401, "length": 20},
+        {"url": "https://app.test/.env", "status": 200, "length": 80},
+        {"url": "https://app.test/missing", "status": 404, "length": 10}]}
+    fake_tool(monkeypatch, {}, {"ffuf": json.dumps(rep)})
+    monkeypatch.setattr(extra, "WORDLIST", __import__("pathlib").Path(__file__))  # cukup ada
+    found, res = extra.ffuf_discover("https://app.test", lambda m: None)
+    assert "https://app.test/admin" in found and "https://app.test/api/orders" in found
+    rules = {f.rule_id for f in res}
+    assert "ffuf-protected" in rules and "ffuf-sensitive" in rules
+
+
+def test_arjun_parser(monkeypatch):
+    rep = {"https://app.test/item": {"params": ["user_id", "token"], "method": "GET"}}
+    fake_tool(monkeypatch, {}, {"arjun": json.dumps(rep)})
+    out = extra.arjun_params(["https://app.test/item"], lambda m: None)
+    assert out["https://app.test/item"] == ["user_id", "token"]
+
+
+def test_zap_parser(monkeypatch):
+    rep = {"site": [{"@name": "https://app.test", "alerts": [
+        {"pluginid": "40018", "name": "SQL Injection", "riskcode": "3", "desc": "<p>SQLi found</p>", "solution": "<p>Use params</p>",
+         "reference": "<p>https://owasp.org/x</p>", "cweid": "89", "instances": [{"uri": "https://app.test/item?id=1", "method": "GET", "param": "id", "evidence": "error"}]},
+        {"pluginid": "10096", "name": "Timestamp Disclosure", "riskcode": "0", "instances": [{"uri": "https://app.test/"}]}]}]}
+    fake_tool(monkeypatch, {}, {"zap.sh": json.dumps(rep)})
+    out = extra.zap_scan("https://app.test/", lambda m: None, ["Cookie: s=1"])
+    assert len(out) == 1 and out[0].severity == "high" and out[0].cwe == "CWE-89" and out[0].param == "id"
+    assert "Use params" in out[0].remediation
+
+
+def test_commix_parser(monkeypatch):
+    hit = "[+] The (GET) parameter 'addr' appears to be injectable via (results-based) classic command injection technique."
+    fake_tool(monkeypatch, {"commix": (0, hit, "")})
+    out = extra.commix_scan([{"url": "https://app.test/ping?addr=1"}], lambda m: None)
+    assert len(out) == 1 and out[0].severity == "critical" and out[0].param == "addr"
+    # tanpa temuan
+    fake_tool(monkeypatch, {"commix": (0, "no injection found", "")})
+    assert extra.commix_scan([{"url": "https://app.test/x"}], lambda m: None) == []
+
+
+def test_catalog_pentest_has_new_tools(monkeypatch):
+    monkeypatch.setattr(catalog, "has_tool", lambda name: True)
+    keys = {e["key"] for e in catalog.catalog()["Pentest"]}
+    assert {"sqlmap", "dalfox", "commix", "ffuf", "arjun", "zap", "nuclei", "wapiti", "builtin"} <= keys
+    assert catalog.enabled("Pentest", "zap", {}) is True

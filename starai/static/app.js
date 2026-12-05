@@ -247,30 +247,32 @@ const MODULE_UI = {
       <div class="cols2">${depthField("Kedalaman crawl", ["cepat|Cepat", "standar|Standar", "menyeluruh|Menyeluruh"])}
       <div><span class="flabel">Level pengujian</span><div class="checks">
         <label class="chk"><input type="radio" name="pentest_level" value="aman" checked> Aman (parameter URL)</label>
-        <label class="chk"><input type="radio" name="pentest_level" value="standar"> Standar (+form POST, time-based, cmd injection, brute force)</label></div></div></div>
+        <label class="chk"><input type="radio" name="pentest_level" value="standar"> Standar (+form POST, time-based, cmd injection, brute force, IDOR enumerasi)</label></div></div></div>
       <p class="hint warnline">Level standar mengirim form (bisa membuat data uji, mis. pesan kontak) dan 8 percobaan login gagal dengan username acak. Jalankan di staging bila memungkinkan.</p>
       <div><span class="flabel">Mode</span><div class="checks">${Object.entries(MODE_LABEL).map(([k, v]) => `<label class="chk"><input type="radio" name="mode" value="${k}" ${k === "greybox" ? "checked" : ""}> ${v}</label>`).join("")}</div></div>
-      ${authBlock()}`,
+      ${authBlock()}
+      ${authBlock("2")}`,
   },
 };
 function depthField(label, opts) {
   return `<label>${label}<select name="depth">${opts.map((o) => { const [v, t] = o.split("|"); return `<option value="${v}" ${v === "standar" ? "selected" : ""}>${t}</option>`; }).join("")}</select></label>`;
 }
-function authBlock() {
-  return `<details class="authbox"><summary>Kredensial aplikasi (opsional, untuk menguji halaman di balik login)</summary>
-    <p class="hint">${AUTH_HELP} Gunakan akun uji khusus, bukan akun admin produksi.</p>
-    <label>Jenis autentikasi<select name="auth_kind">
+function authBlock(n = "") {
+  const idor = n === "2";
+  return `<details class="authbox"${idor ? "" : ""}><summary>${idor ? "Akun kedua (opsional, untuk uji IDOR antar-akun)" : "Kredensial aplikasi (opsional, untuk menguji halaman di balik login)"}</summary>
+    <p class="hint">${idor ? "Isi akun uji KEDUA yang berbeda. StarAI mencoba membaca objek milik akun utama memakai sesi akun ini; bila berhasil = IDOR/BOLA. " + AUTH_HELP : AUTH_HELP + " Gunakan akun uji khusus, bukan akun admin produksi."}</p>
+    <label>Jenis autentikasi<select name="auth${n}_kind">
       <option value="none">Tanpa login</option><option value="form">Form login (HTML)</option><option value="json">Login API (JSON, SPA)</option>
       <option value="cookie">Cookie sesi</option><option value="bearer">Bearer token / JWT</option><option value="header">Header kustom</option>
       <option value="basic">HTTP Basic</option></select></label>
-    <div data-auth="form json"><label>URL login<input name="login_url" placeholder="https://app.contoh.id/login atau /api/auth/login"></label></div>
-    <div class="cols2" data-auth="form json basic"><label>Username / email<input name="auth_user" autocomplete="off"></label>
-      <label>Password<input name="auth_pass" type="password" autocomplete="off"></label></div>
-    <div class="cols2" data-auth="form json"><label>Nama field username (opsional)<input name="user_field" placeholder="otomatis / email"></label>
-      <label>Nama field password (opsional)<input name="pass_field" placeholder="otomatis / password"></label></div>
-    <div data-auth="header"><label>Nama header<input name="header_name" placeholder="X-API-Key"></label></div>
-    <div data-auth="cookie bearer header"><label data-auth-label>Nilai<textarea name="auth_value" rows="2" placeholder=""></textarea></label></div>
-    <p class="hint" data-auth="json">Token dari respons login (field token/access_token/jwt) otomatis dipakai sebagai Bearer.</p>
+    <div data-auth${n}="form json"><label>URL login<input name="login${n}_url" placeholder="https://app.contoh.id/login atau /api/auth/login"></label></div>
+    <div class="cols2" data-auth${n}="form json basic"><label>Username / email<input name="auth${n}_user" autocomplete="off"></label>
+      <label>Password<input name="auth${n}_pass" type="password" autocomplete="off"></label></div>
+    <div class="cols2" data-auth${n}="form json"><label>Nama field username (opsional)<input name="user${n}_field" placeholder="otomatis / email"></label>
+      <label>Nama field password (opsional)<input name="pass${n}_field" placeholder="otomatis / password"></label></div>
+    <div data-auth${n}="header"><label>Nama header<input name="header${n}_name" placeholder="X-API-Key"></label></div>
+    <div data-auth${n}="cookie bearer header"><label data-auth-label${n}>Nilai<textarea name="auth${n}_value" rows="2" placeholder=""></textarea></label></div>
+    <p class="hint" data-auth${n}="json">Token dari respons login (field token/access_token/jwt) otomatis dipakai sebagai Bearer.</p>
   </details>`;
 }
 
@@ -294,14 +296,16 @@ function buildModuleViews() {
       <div class="card" data-logcard hidden><div class="row-between"><h3>Log scan <span class="pill" data-status></span></h3><button data-open hidden>Lihat hasil</button></div><pre class="term" data-log></pre></div>
       <div class="card"><h3>Riwayat ${ui.title}</h3><table class="tbl"><thead><tr><th>#</th><th>Proyek</th><th>Target</th><th>Mulai</th><th>Status</th><th>Temuan</th><th></th></tr></thead><tbody data-hist></tbody></table></div>`;
     const form = $("form", sec);
+    const syncAuth = (n) => {
+      const kind = form[`auth${n}_kind`]?.value;
+      if (!kind) return;
+      $$(`[data-auth${n}]`, form).forEach((el) => el.hidden = !el.dataset[n ? "auth2" : "auth"].split(" ").includes(kind));
+      const lbl = $(`[data-auth-label${n}]`, form);
+      if (lbl) lbl.firstChild.textContent = { cookie: "Cookie (nama=nilai; nama2=nilai2)", bearer: "Token", header: "Nilai header" }[kind] || "Nilai";
+    };
     const sync = () => {
       $("button[type=submit]", form).disabled = !(form.consent.checked && form.consent_by.value.trim());
-      const kind = form.auth_kind?.value;
-      if (kind) {
-        $$("[data-auth]", form).forEach((el) => el.hidden = !el.dataset.auth.split(" ").includes(kind));
-        const lbl = $("[data-auth-label]", form);
-        if (lbl) { lbl.firstChild.textContent = { cookie: "Cookie (nama=nilai; nama2=nilai2)", bearer: "Token", header: "Nilai header" }[kind] || "Nilai"; }
-      }
+      syncAuth(""); syncAuth("2");
     };
     form.addEventListener("input", sync); form.addEventListener("change", sync); sync();
     form.project.onchange = () => { setProject(form.project.value); prefill(form); };
@@ -320,12 +324,18 @@ async function submitScan(m, form, sec) {
     mode: g("mode") || (m === "SAST" ? "whitebox" : "blackbox"), depth: g("depth") || "standar",
     pentest_level: g("pentest_level") || "aman", branch: g("branch"), git_token: g("git_token"),
   };
-  const kind = g("auth_kind");
-  if (kind && kind !== "none") {
-    body.web_auth = { kind, value: g("auth_value"), header_name: g("header_name"), username: g("auth_user"), password: fd.get("auth_pass") || "",
-      login_url: g("login_url"), user_field: g("user_field"), pass_field: g("pass_field") };
-    if (body.web_auth.login_url.startsWith("/") && body.target_url) body.web_auth.login_url = new URL(body.web_auth.login_url, body.target_url).href;
-  }
+  const readAuth = (n) => {
+    const kind = g(`auth${n}_kind`);
+    if (!kind || kind === "none") return null;
+    const a = { kind, value: g(`auth${n}_value`), header_name: g(`header${n}_name`), username: g(`auth${n}_user`),
+      password: fd.get(`auth${n}_pass`) || "", login_url: g(`login${n}_url`), user_field: g(`user${n}_field`), pass_field: g(`pass${n}_field`) };
+    if (a.login_url.startsWith("/") && body.target_url) a.login_url = new URL(a.login_url, body.target_url).href;
+    return a;
+  };
+  const a1 = readAuth("");
+  if (a1) body.web_auth = a1;
+  const a2 = readAuth("2");
+  if (a2) body.web_auth2 = a2;
   if (g("ssh_username")) body.ssh = { username: g("ssh_username"), port: Number(g("ssh_port") || 22), password: fd.get("ssh_password") || "", private_key: g("ssh_key"), passphrase: fd.get("ssh_passphrase") || "" };
   try {
     const { id } = await post("/api/scans", body);

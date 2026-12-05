@@ -339,3 +339,147 @@ def dalfox_scan(urls: list[str], log: Log, headers: list[str] | None = None, tim
                            remediation="Encode output sesuai konteks (HTML/atribut/JS), validasi input, dan terapkan Content-Security-Policy."))
     log(f"Dalfox: {len(res)} temuan XSS")
     return res
+
+
+# =========================== discovery & alat pentest tambahan ===========================
+WORDLIST = Path(__file__).parent / "wordlists" / "content.txt"
+
+
+def ffuf_discover(base: str, log: Log, headers: list[str] | None = None, max_seconds: int = 240) -> tuple[list[str], list[Finding]]:
+    """Temukan endpoint/berkas tersembunyi. Return (url yang ditemukan untuk diuji lebih lanjut, temuan menarik)."""
+    if not WORDLIST.exists():
+        return [], []
+    base = base.rstrip("/")
+    with _tmpdir() as tmp:
+        out_file = Path(tmp) / "ffuf.json"
+        args = ["ffuf", "-u", f"{base}/FUZZ", "-w", str(WORDLIST), "-of", "json", "-o", str(out_file),
+                "-mc", "200,201,204,301,302,307,401,403,405", "-ac", "-t", "40", "-maxtime", str(max_seconds),
+                "-rate", "60", "-s", "-noninteractive"]
+        for h in headers or []:
+            args += ["-H", h]
+        run_tool(args, timeout=max_seconds + 120)
+        data = _load_json(out_file)
+    found, res = [], []
+    for r in (data or {}).get("results", []) if isinstance(data, dict) else []:
+        url, status = r.get("url", ""), r.get("status", 0)
+        if not url:
+            continue
+        if status in (200, 201, 204, 301, 302, 307):
+            found.append(url)
+        if status in (401, 403):      # ada tapi terlindung: kandidat uji kontrol akses/IDOR
+            found.append(url)
+            res.append(Finding("Pentest", "ffuf", "ffuf-protected", f"Endpoint terlindung ditemukan (HTTP {status}): {urlparse(url).path}",
+                               "info", url, cwe="CWE-200", evidence=f"ffuf: {url} -> HTTP {status}",
+                               description="Endpoint tersembunyi yang membalas 401/403. Periksa apakah otorisasinya benar (kandidat IDOR/akses).",
+                               steps=f"curl -sI '{url}'"))
+        elif re.search(r"/(\.env|\.git|backup|dump|\.sql|phpinfo|actuator|swagger|adminer|phpmyadmin)", url, re.I) and status < 400:
+            res.append(Finding("Pentest", "ffuf", "ffuf-sensitive", f"Berkas/endpoint sensitif terekspos: {urlparse(url).path}",
+                               "medium", url, cwe="CWE-538", evidence=f"ffuf: {url} -> HTTP {status}",
+                               remediation="Hapus dari produksi atau batasi aksesnya.", steps=f"curl -s '{url}'"))
+    log(f"ffuf: {len(found)} endpoint ditemukan dari {WORDLIST.name}, {len(res)} menarik")
+    return list(dict.fromkeys(found)), res
+
+
+def arjun_params(urls: list[str], log: Log, headers: list[str] | None = None, max_seconds: int = 300) -> dict[str, list[str]]:
+    """Temukan parameter tersembunyi per URL (berguna untuk IDOR: user_id, account, dll.). Return {url: [param, ...]}."""
+    if not urls:
+        return {}
+    found: dict[str, list[str]] = {}
+    with _tmpdir() as tmp:
+        for url in urls[:8]:
+            out_file = Path(tmp) / "arjun.json"
+            args = ["arjun", "-u", url, "-oJ", str(out_file), "-q", "-t", "10", "-m", "GET"]
+            if headers:
+                args += ["--headers", "\n".join(headers)]
+            try:
+                run_tool(args, timeout=max_seconds)
+            except Exception as e:  # noqa: BLE001
+                log(f"arjun {url}: {e}")
+                continue
+            data = _load_json(out_file)
+            for u, info in (data or {}).items() if isinstance(data, dict) else []:
+                params = info.get("params") if isinstance(info, dict) else info
+                if isinstance(params, list) and params:
+                    found.setdefault(u, [])
+                    found[u] += [p for p in params if isinstance(p, str)]
+    total = sum(len(v) for v in found.values())
+    log(f"arjun: {total} parameter tersembunyi ditemukan di {len(found)} URL")
+    return found
+
+
+ZAP_RISK = {"3": "high", "2": "medium", "1": "low", "0": "info"}
+
+
+def zap_scan(url: str, log: Log, headers: list[str] | None = None, max_minutes: int = 20) -> list[Finding]:
+    """OWASP ZAP quick scan (spider + pasif + aktif), alternatif open-source Burp Suite. Headless."""
+    with _tmpdir() as tmp:
+        out_file = Path(tmp) / "zap.json"
+        args = ["zap.sh", "-cmd", "-quickurl", url, "-quickout", str(out_file), "-quickprogress"]
+        for i, h in enumerate(headers or []):
+            name, _, val = h.partition(":")
+            args += ["-config", f"replacer.full_list({i}).description=auth{i}",
+                     "-config", f"replacer.full_list({i}).enabled=true",
+                     "-config", f"replacer.full_list({i}).matchtype=REQ_HEADER",
+                     "-config", f"replacer.full_list({i}).matchstr={name.strip()}",
+                     "-config", f"replacer.full_list({i}).regex=false",
+                     "-config", f"replacer.full_list({i}).replacement={val.strip()}"]
+        code, out, err = run_tool(args, timeout=max_minutes * 60 + 180, env={"JAVA_TOOL_OPTIONS": "-Xmx768m"})
+        data = _load_json(out_file)
+    if not isinstance(data, dict):
+        log(f"ZAP: tidak ada laporan (kode {code}) {(err or out).strip()[-200:]}")
+        return []
+    res, seen = [], set()
+    for site in data.get("site", []) or []:
+        for a in site.get("alerts", []) or []:
+            sev = ZAP_RISK.get(str(a.get("riskcode")), "info")
+            if sev == "info":
+                continue
+            inst = (a.get("instances") or [{}])[0]
+            loc = inst.get("uri") or site.get("@name") or url
+            key = (a.get("pluginid") or a.get("alertRef"), urlparse(loc).path)
+            if key in seen:
+                continue
+            seen.add(key)
+            cwe = a.get("cweid")
+            res.append(Finding("Pentest", "zap", f"zap-{a.get('pluginid', '')}", a.get("name", "Temuan ZAP"), sev, loc,
+                               param=inst.get("param", ""), cwe=f"CWE-{cwe}" if cwe and cwe not in ("-1", "0") else "",
+                               evidence=(f"{inst.get('method', 'GET')} {loc}" + (f" | {inst.get('evidence')}" if inst.get("evidence") else ""))[:400],
+                               description=_strip_html(a.get("desc", ""))[:600], remediation=_strip_html(a.get("solution", ""))[:600],
+                               references=(a.get("reference") or "").replace("<p>", "").replace("</p>", "\n").strip()[:1000]))
+    log(f"OWASP ZAP: {len(res)} temuan")
+    return res
+
+
+def _strip_html(s: str) -> str:
+    return re.sub(r"<[^>]+>", " ", s or "").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&").strip()
+
+
+COMMIX_HIT = re.compile(r"parameter '?([^' ]+)'? (?:is|appears to be|seems to be).{0,40}(?:injectable|vulnerable)", re.I)
+
+
+def commix_scan(targets: list[dict], log: Log, headers: list[str] | None = None, per_target: int = 180) -> list[Finding]:
+    """Konfirmasi command injection dengan commix (teknik non-destruktif, --batch)."""
+    res = []
+    for t in targets:
+        with _tmpdir() as tmp:
+            args = ["commix", "--batch", "--url", t["url"], "--output-dir", tmp, "--level", "1", "--timeout", "15", "--technique", "cb"]
+            if t.get("data"):
+                args += ["--data", t["data"]]
+            if headers:
+                args += ["--headers", "\\n".join(headers)]
+            try:
+                code, out, err = run_tool(args, timeout=per_target)
+            except Exception as e:  # noqa: BLE001
+                log(f"commix {t['url']}: {e}")
+                continue
+        m = COMMIX_HIT.search(out)
+        if m or "is vulnerable to" in out.lower():
+            param = m.group(1) if m else ""
+            res.append(Finding("Pentest", "commix", "commix-cmdi", f"Command injection terkonfirmasi commix" + (f" (parameter {param})" if param else ""),
+                               "critical", t["url"], param=param, cwe="CWE-78", owasp="A03:2021 Injection",
+                               evidence="commix mengonfirmasi eksekusi perintah OS lewat input ini.",
+                               remediation="Jangan teruskan input ke shell. Pakai API tanpa shell dan daftar argumen; validasi ketat.",
+                               references="https://owasp.org/Top10/A03_2021-Injection/\nhttps://cwe.mitre.org/data/definitions/78.html",
+                               steps=f"commix --batch -u '{t['url']}'" + (f" --data '{t['data']}'" if t.get("data") else "")))
+    log(f"commix: {len(targets)} target diuji, {len(res)} command injection terkonfirmasi")
+    return res

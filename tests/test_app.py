@@ -1,3 +1,4 @@
+import json
 import time
 import uuid
 from pathlib import Path
@@ -219,3 +220,14 @@ def test_scan_registers_unknown_project(client):
     r = client.post("/api/scans", json={"project": name, "modules": ["DAST"], "target_url": "http://127.0.0.1:9/",
                                         "consent": True, "consent_by": "Penguji"})
     assert r.status_code == 200 and db.get_project(name)["target_url"] == "http://127.0.0.1:9/"
+
+
+def test_scan_accepts_second_account_for_idor(client):
+    r = client.post("/api/scans", json={"project": f"idor-{uuid.uuid4().hex[:6]}", "modules": ["Pentest"],
+                                        "target_url": "http://127.0.0.1:9/", "consent": True, "consent_by": "QA",
+                                        "web_auth": {"kind": "form", "login_url": "http://127.0.0.1:9/login", "username": "a", "password": "secretA"},
+                                        "web_auth2": {"kind": "form", "login_url": "http://127.0.0.1:9/login", "username": "b", "password": "secretB"}})
+    assert r.status_code == 200
+    scan = client.get(f"/api/scans/{r.json()['id']}").json()
+    assert "Akun kedua untuk uji IDOR" in scan["options"]["auth_info"]
+    assert "secretA" not in json.dumps(scan) and "secretB" not in json.dumps(scan)   # kredensial tidak tersimpan

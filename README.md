@@ -30,7 +30,7 @@ Setiap modul punya menu sendiri dengan form, kredensial, log langsung, dan riway
 | **SAST** | Pola kode berbahaya, secret bocor, dependensi ber-CVE, miskonfigurasi IaC/Dockerfile. Repo publik, repo privat (token Git, cabang opsional), atau folder di server. | Semgrep, Gitleaks, Trivy fs, OSV-Scanner, Bandit, aturan bawaan |
 | **DAST** | Crawler (link, form, sitemap/robots, endpoint API di bundle JavaScript untuk SPA), lalu di setiap halaman: header keamanan, CSP/HSTS, cookie, CORS (uji pantulan Origin), ±40 berkas sensitif (.env, .git, backup SQL, actuator, phpinfo), listing direktori, kebocoran stack trace, mixed content, source map, metode HTTP, CSRF, redirect HTTP→HTTPS, security.txt | Crawler StarAI, Nuclei (tanpa template CVE), Nikto, Wapiti (pasif) |
 | **VA** (aplikasi + server) | **Server**: port dan versi layanan, CVE dari versi (NSE vulners), protokol/cipher TLS, sertifikat, algoritma SSH, FTP anonim, SMB signing, Redis/MongoDB/Memcached tanpa auth. **Audit SSH opsional** (baca-saja): OS EOL, update keamanan tertunda, reboot tertunda, sshd (root login, password auth), layanan DB di 0.0.0.0, firewall, fail2ban, auto-update, akun UID 0. **Aplikasi**: sertifikat & TLS 1.0/1.1, versi web server/PHP, library JS usang (jQuery, Bootstrap, AngularJS, lodash, moment, dll.) | Nmap + NSE, testssl.sh, ssh-audit, Nuclei `cve,eol,kev`, paramiko, pemeriksaan bawaan |
-| **Pentest** | Setiap parameter URL/form dan endpoint API: SQLi (error, boolean, time-based), XSS reflected, SSTI, path traversal/LFI, command injection (echo), open redirect, CRLF; kontrol akses (halaman di balik login dicoba tanpa login), API tanpa autentikasi/bocor PII, GraphQL introspection, JWT (alg none, exp), brute-force protection login | Mesin pentest StarAI, sqlmap (risk 1), Dalfox, Wapiti (aktif), Nuclei `-dast` (level standar) |
+| **Pentest** | Setiap parameter URL/form dan endpoint API: SQLi (error, boolean, time-based), XSS reflected, SSTI, path traversal/LFI, command injection, open redirect, CRLF; **IDOR/BOLA (diutamakan)**; kontrol akses, API tanpa autentikasi/bocor PII, GraphQL introspection, JWT, brute-force login | Mesin pentest StarAI (+ IDOR), sqlmap, Dalfox, commix, ffuf, Arjun, OWASP ZAP, Wapiti, Nuclei `-dast` |
 
 Level pentest: **aman** (parameter URL saja) atau **standar** (+form POST, time-based SQLi, command injection, uji brute force 8x dengan username acak, Nuclei fuzzing). Semua payload non-destruktif.
 
@@ -57,8 +57,24 @@ Semua alat yang terpasang di image dijalankan otomatis oleh modulnya (status tia
 | ssh-audit | VA | algoritma SSH lemah dan CVE OpenSSH |
 | sqlmap | Pentest | konfirmasi SQLi, `--risk 1`, tanpa dump data |
 | Dalfox | Pentest | XSS reflected/DOM terverifikasi |
+| commix | Pentest | konfirmasi command injection OS (`--batch`, non-destruktif) |
+| ffuf | Pentest | temukan endpoint/berkas tersembunyi (admin, backup, API) -> memperluas uji IDOR |
+| Arjun | Pentest | temukan parameter HTTP tersembunyi (`user_id`, `account`) -> memperluas uji IDOR |
+| OWASP ZAP | Pentest | active scan menyeluruh, alternatif open-source Burp Suite (level standar) |
 
 Nama berkas laporan mengikuti modul: `StarAI_DAST_namaproyek.pdf`, `StarAI_Pentest_namaproyek.pdf`, dan untuk laporan gabungan `StarAI_SAST-DAST-VA-Pentest_namaproyek.pdf`.
+
+## IDOR / BOLA (prioritas) dan akun kedua
+
+IDOR (*Insecure Direct Object Reference* / *Broken Object Level Authorization*, OWASP API1:2023) adalah saat satu pengguna bisa membaca objek milik pengguna lain hanya dengan mengganti id. StarAI mendeteksinya dengan tiga teknik non-destruktif (hanya GET):
+
+1. **Antar-akun (BOLA)** - sinyal terkuat: isi **akun kedua** pada form Pentest. StarAI meminta objek milik akun utama memakai sesi akun kedua; bila terbaca -> IDOR (severity High).
+2. **Tanpa login**: objek yang sama diminta tanpa sesi. Bila terbuka -> bocor tanpa otorisasi.
+3. **Enumerasi id** (level standar): id diganti ke tetangga (id-1, id+1). Bila objek valid lain muncul -> referensi dapat ditebak (severity Medium, perlu verifikasi manual).
+
+Objek dikumpulkan dari id di URL/path (`/api/orders/1024`, `?id=55`, `?user_id=...`), termasuk endpoint/parameter hasil **ffuf** dan **Arjun**. Untuk hasil terbaik, isi kredensial akun utama **dan** akun kedua yang berbeda.
+
+> **Burp Suite** tidak bisa dijalankan otomatis tanpa GUI/lisensi, jadi tidak disertakan. Penggantinya adalah **OWASP ZAP** (active scan headless) untuk cakupan serupa, plus mesin IDOR di atas untuk kelas kerentanan yang biasanya dikejar manual dengan Burp (Autorize/Repeater).
 
 ## Proyek, pengguna, dan 2FA
 

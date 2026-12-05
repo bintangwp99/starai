@@ -254,7 +254,7 @@ def tools():
         ssh = False
     return {
         "external": {t: has_tool(t) for t in ("semgrep", "gitleaks", "trivy", "osv-scanner", "bandit", "nuclei", "nikto",
-                                               "wapiti", "nmap", "testssl", "ssh-audit", "sqlmap", "dalfox")},
+                                               "wapiti", "nmap", "testssl", "ssh-audit", "sqlmap", "dalfox", "commix", "ffuf", "arjun", "zap.sh")},
         "ssh_audit": ssh,
         "catalog": catalog.catalog(),
         "ai": llm.status(),
@@ -300,6 +300,7 @@ class ScanIn(BaseModel):
     pentest_level: str = "aman"
     branch: str = Field("", max_length=120)
     web_auth: WebAuthIn | None = None
+    web_auth2: WebAuthIn | None = None   # akun kedua untuk uji IDOR antar-akun
     ssh: SshIn | None = None
     git_token: str = Field("", max_length=500)
     tools: dict[str, list[str]] | None = None
@@ -329,26 +330,34 @@ def create_scan(body: ScanIn, request: Request):
     if missing:
         raise HTTPException(400, f"Target untuk modul {', '.join(missing)} belum diisi.")
 
-    secrets: dict = {}
-    infos: list[str] = []
-    wa = body.web_auth
-    if wa and wa.kind != "none":
+    def _web_auth(wa: WebAuthIn | None, label: str) -> AuthConfig | None:
+        if not wa or wa.kind == "none":
+            return None
         if wa.kind not in ("cookie", "bearer", "header", "basic", "form", "json"):
-            raise HTTPException(400, "Jenis autentikasi tidak dikenal.")
+            raise HTTPException(400, f"Jenis autentikasi {label} tidak dikenal.")
         if wa.kind in ("form", "json"):
             if not (wa.login_url and wa.username and wa.password):
-                raise HTTPException(400, "Login form/API butuh URL login, username, dan password.")
+                raise HTTPException(400, f"Login form/API ({label}) butuh URL login, username, dan password.")
             if not re.match(r"^https?://", wa.login_url) or (url and urlparse(wa.login_url).hostname != urlparse(url).hostname):
-                raise HTTPException(400, "URL login harus http(s) dan berada di domain yang sama dengan target.")
+                raise HTTPException(400, f"URL login {label} harus http(s) dan berada di domain yang sama dengan target.")
         if wa.kind in ("cookie", "bearer", "header") and not wa.value:
-            raise HTTPException(400, "Nilai cookie/token/header wajib diisi.")
+            raise HTTPException(400, f"Nilai cookie/token/header ({label}) wajib diisi.")
         if wa.kind == "header" and not re.match(r"^[A-Za-z0-9\-]+$", wa.header_name):
-            raise HTTPException(400, "Nama header tidak valid.")
+            raise HTTPException(400, f"Nama header ({label}) tidak valid.")
         if any(c in (wa.value + wa.header_name) for c in "\r\n"):
             raise HTTPException(400, "Nilai kredensial tidak boleh berisi baris baru.")
-        cfg = AuthConfig.from_dict(wa.model_dump())
+        return AuthConfig.from_dict(wa.model_dump())
+
+    secrets: dict = {}
+    infos: list[str] = []
+    cfg = _web_auth(body.web_auth, "akun utama")
+    if cfg:
         secrets["web"] = cfg.__dict__
         infos.append(cfg.describe())
+    cfg2 = _web_auth(body.web_auth2, "akun kedua (IDOR)")
+    if cfg2:
+        secrets["web2"] = cfg2.__dict__
+        infos.append("Akun kedua untuk uji IDOR: " + cfg2.describe())
     if body.ssh and body.ssh.username:
         if not (body.ssh.password or body.ssh.private_key):
             raise HTTPException(400, "Kredensial SSH butuh password atau private key.")
