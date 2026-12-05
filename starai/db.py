@@ -86,6 +86,16 @@ class _Store:
             self.conn = sqlite3.connect(DB_PATH, check_same_thread=False)
             self.conn.row_factory = sqlite3.Row
             self.conn.executescript(SQLITE_SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Tambah kolom yang belum ada pada database lama."""
+        if IS_MYSQL:
+            cols = {r["Field"] for r in self.query("SHOW COLUMNS FROM scans")}
+        else:
+            cols = {r["name"] for r in self.query("PRAGMA table_info(scans)")}
+        if "created_by" not in cols:
+            self.execute("ALTER TABLE scans ADD COLUMN created_by VARCHAR(64)")
 
     def _sql(self, sql: str) -> str:
         return sql.replace("?", "%s") if IS_MYSQL else sql
