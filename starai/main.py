@@ -259,7 +259,7 @@ def tools():
         ssh = False
     return {
         "external": {t: has_tool(t) for t in ("semgrep", "gitleaks", "trivy", "osv-scanner", "bandit", "nuclei", "nikto",
-                                               "wapiti", "nmap", "testssl", "ssh-audit", "sqlmap", "dalfox", "commix", "ffuf", "arjun", "zap.sh")},
+                                               "wapiti", "nmap", "testssl", "ssh-audit", "sqlmap", "dalfox", "commix", "ffuf", "arjun", "zap.sh", "katana")},
         "ssh_audit": ssh,
         "catalog": catalog.catalog(),
         "ai": llm.status(),

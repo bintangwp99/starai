@@ -484,3 +484,31 @@ def commix_scan(targets: list[dict], log: Log, headers: list[str] | None = None,
                                steps=f"commix --batch -u '{t['url']}'" + (f" --data '{t['data']}'" if t.get("data") else "")))
     log(f"commix: {len(targets)} target diuji, {len(res)} command injection terkonfirmasi")
     return res
+
+
+def katana_crawl(url: str, log: Log, headers: list[str] | None = None, depth: int = 3, max_seconds: int = 300) -> list[str]:
+    """Crawler ProjectDiscovery katana: mem-parse JavaScript (endpoint SPA, fetch/axios) dan berkas yang dikenal
+    (robots, sitemap). Mode standar (tanpa headless browser). Return daftar URL in-scope."""
+    from .web import LOGOUT, STATIC_EXT  # noqa: PLC0415
+    with _tmpdir() as tmp:
+        out_file = Path(tmp) / "katana.jsonl"
+        args = ["katana", "-u", url, "-jc", "-kf", "all", "-d", str(depth), "-ct", str(max_seconds), "-fs", "fqdn",
+                "-c", "10", "-rl", "30", "-timeout", "10", "-silent", "-jsonl", "-o", str(out_file), "-nc", "-duc"]
+        for h in headers or []:
+            args += ["-H", h]
+        code, out, err = run_tool(args, timeout=max_seconds + 120)
+        lines = out_file.read_text(encoding="utf-8", errors="replace").splitlines() if out_file.exists() else []
+    urls = []
+    for line in lines:
+        try:
+            d = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        u = ((d.get("request") or {}).get("endpoint") or d.get("endpoint") or "").split("#")[0]
+        if u.startswith("http") and not LOGOUT.search(u) and not STATIC_EXT.search(u):
+            urls.append(u)
+    urls = list(dict.fromkeys(urls))
+    if not lines and code not in (0, None):
+        log(f"katana keluar dengan kode {code}: {(err or '').strip()[-200:]}")
+    log(f"katana: {len(urls)} URL ditemukan (parsing JavaScript, kedalaman {depth})")
+    return urls

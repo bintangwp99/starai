@@ -376,6 +376,9 @@ def run(target_url: str, log: Log, options: dict | None = None, secrets: dict | 
             if not sm.pages:
                 log("DAST: target tidak dapat dihubungi")
                 return []
+            from .expand import client_headers, deepen, supabase_checks  # noqa: PLC0415
+            deepen(target_url, client, auth, sm, log, options, "DAST", auth.kind != "none")
+            findings += supabase_checks(sm, client, auth, None, log, options, "DAST", "aman")
             if enabled("DAST", "builtin", options):
                 findings += header_checks(sm, auth, log)
                 findings += cors_check(sm, client, log)
@@ -383,7 +386,7 @@ def run(target_url: str, log: Log, options: dict | None = None, secrets: dict | 
                 findings += content_checks(sm, client, auth, log)
             else:
                 log("Pemeriksaan bawaan tidak dipilih, dilewati")
-            headers = _auth_headers(client)
+            headers = list(dict.fromkeys(_auth_headers(client) + client_headers(client)))
             urls = list(dict.fromkeys([target_url] + [p.url for p in sm.pages if p.status < 400 and ("html" in p.ctype or "json" in p.ctype)]))[:60]
     except httpx.HTTPError as e:
         log(f"DAST: target tidak dapat dihubungi ({e})")

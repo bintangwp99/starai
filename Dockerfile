@@ -7,6 +7,7 @@ ARG NUCLEI_VERSION=3.11.1
 ARG OSV_VERSION=2.7.1
 ARG DALFOX_VERSION=3.3.0
 ARG FFUF_VERSION=2.3.0
+ARG KATANA_VERSION=1.9.0
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates unzip && rm -rf /var/lib/apt/lists/*
 WORKDIR /tmp/t
 RUN set -eux; \
@@ -17,13 +18,15 @@ RUN set -eux; \
              nu=amd64; nu_sha=ea63d4ae232808cd7c6bc00d0142428e231fab59dae01042246097d195835ab6; \
              osv=amd64; osv_sha=fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8; \
              dx=x86_64; dx_sha=26e979d0f681d280fcf5121b7e59396c5c495c161ffddf411e4baec9fae8bcb4; \
-             ff=amd64; ff_sha=b2a3c725fcb9da175159682f54d6e9149f2905b00d84d155e7efc5d599975ceb ;; \
+             ff=amd64; ff_sha=b2a3c725fcb9da175159682f54d6e9149f2905b00d84d155e7efc5d599975ceb; \
+             kt=amd64; kt_sha=143281b738bfc745469447930529c085ac84122cf5c94ed25ed54542f1a8f59f ;; \
       arm64) gl=arm64; gl_sha=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080; \
              tv=ARM64; tv_sha=ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3; \
              nu=arm64; nu_sha=8044e3d9768ba0a744b2872c1a87e813006f013da97ca9f50f7661a4203bec07; \
              osv=arm64; osv_sha=983d22fbad9724514e3fcc6acc83b5fa64c5ffa6b0d9f510028f22c1b223ff81; \
              dx=aarch64; dx_sha=f63b98296b56f0575df5a4539ce1806f07218100d18d87d8db512648b6c5c6cb; \
-             ff=arm64; ff_sha=e2d712615d53da797ee929006e41f2df5a7960a5353133db9c150ddaa22ae4e8 ;; \
+             ff=arm64; ff_sha=e2d712615d53da797ee929006e41f2df5a7960a5353133db9c150ddaa22ae4e8; \
+             kt=arm64; kt_sha=363fcda8823f246bab8a3ede695dd4432c22dfd2a5a958ce653e28e32e2e13db ;; \
       *) echo "Arsitektur $arch tidak didukung"; exit 1 ;; \
     esac; \
     curl -fsSLo gitleaks.tgz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_${gl}.tar.gz"; \
@@ -43,7 +46,10 @@ RUN set -eux; \
     curl -fsSLo ffuf.tgz "https://github.com/ffuf/ffuf/releases/download/v${FFUF_VERSION}/ffuf_${FFUF_VERSION}_linux_${ff}.tar.gz"; \
     echo "${ff_sha}  ffuf.tgz" | sha256sum -c -; \
     tar -xzf ffuf.tgz ffuf; \
-    install -m 755 gitleaks trivy nuclei osv-scanner dalfox ffuf /usr/local/bin/
+    curl -fsSLo katana.zip "https://github.com/projectdiscovery/katana/releases/download/v${KATANA_VERSION}/katana_${KATANA_VERSION}_linux_${kt}.zip"; \
+    echo "${kt_sha}  katana.zip" | sha256sum -c -; \
+    unzip -q katana.zip katana; \
+    install -m 755 gitleaks trivy nuclei osv-scanner dalfox ffuf katana /usr/local/bin/
 
 # Nikto dan testssl.sh (skrip, dari tag rilis resmi)
 ARG NIKTO_VERSION=2.6.1
@@ -73,7 +79,7 @@ RUN apt-get update \
       openssl bsdextrautils dnsutils procps \
  && rm -rf /var/lib/apt/lists/*
 
-COPY --from=tools /usr/local/bin/gitleaks /usr/local/bin/trivy /usr/local/bin/nuclei /usr/local/bin/osv-scanner /usr/local/bin/dalfox /usr/local/bin/ffuf /usr/local/bin/
+COPY --from=tools /usr/local/bin/gitleaks /usr/local/bin/trivy /usr/local/bin/nuclei /usr/local/bin/osv-scanner /usr/local/bin/dalfox /usr/local/bin/ffuf /usr/local/bin/katana /usr/local/bin/
 COPY --from=tools /opt/nikto /opt/nikto
 COPY --from=tools /opt/testssl /opt/testssl
 COPY --from=tools /opt/commix /opt/commix

@@ -65,6 +65,7 @@ Semua alat yang terpasang di image dijalankan otomatis oleh modulnya (status tia
 | ffuf | Pentest | temukan endpoint/berkas tersembunyi (admin, backup, API) -> memperluas uji IDOR |
 | Arjun | Pentest | temukan parameter HTTP tersembunyi (`user_id`, `account`) -> memperluas uji IDOR |
 | OWASP ZAP | Pentest | active scan menyeluruh, alternatif open-source Burp Suite (level standar) |
+| katana | DAST, Pentest | crawler yang mem-parse JavaScript: endpoint SPA (fetch/axios) dan URL tersembunyi |
 
 Nama berkas laporan mengikuti modul: `StarAI_DAST_namaproyek.pdf`, `StarAI_Pentest_namaproyek.pdf`, dan untuk laporan gabungan `StarAI_SAST-DAST-VA-Pentest_namaproyek.pdf`.
 
@@ -79,6 +80,34 @@ IDOR (*Insecure Direct Object Reference* / *Broken Object Level Authorization*, 
 Objek dikumpulkan dari id di URL/path (`/api/orders/1024`, `?id=55`, `?user_id=...`), termasuk endpoint/parameter hasil **ffuf** dan **Arjun**. Untuk hasil terbaik, isi kredensial akun utama **dan** akun kedua yang berbeda.
 
 > **Burp Suite** tidak bisa dijalankan otomatis tanpa GUI/lisensi, jadi tidak disertakan. Penggantinya adalah **OWASP ZAP** (active scan headless) untuk cakupan serupa, plus mesin IDOR di atas untuk kelas kerentanan yang biasanya dikejar manual dengan Burp (Autorize/Repeater).
+
+## Aplikasi dengan backend Supabase (SPA)
+
+Banyak SPA (React/Vue + Supabase) menyimpan semua data di `<ref>.supabase.co`, bukan di domain aplikasi, sehingga crawler biasa hanya melihat tampilan kosong. StarAI otomatis:
+
+1. Menemukan URL project dan anon/publishable key dari kode JavaScript aplikasi (termasuk *chunk* yang dimuat dinamis), atau dari klaim `iss` token yang Anda tempel.
+2. Login lewat Supabase Auth (email + password) bila token belum diberikan.
+3. Menguji setiap tabel/view (dari skema OpenAPI dan `.from('...')` di JS) dengan tiga sesi: **tanpa login (anon key)**, **akun utama**, dan **akun kedua**:
+   - tabel terbaca tanpa login (RLS mati / policy anon terlalu longgar),
+   - IDOR antar-akun (baris milik akun utama terbaca akun kedua lewat kolom pemilik seperti `user_id`),
+   - kolom rahasia ikut terkirim ke klien (`password_hash`, `token`, dll.),
+   - pendaftaran publik terbuka + autoconfirm, bucket storage yang bisa dilist tanpa login, GraphQL introspection, fungsi RPC terekspos,
+   - kebocoran `service_role` / `sb_secret_` key di bundle frontend.
+
+Semua uji Supabase **hanya membaca** (GET, plus list objek storage). Tidak ada INSERT/UPDATE/DELETE dan fungsi RPC tidak dipanggil.
+
+> Untuk IDOR, pakai akun **non-admin** (mis. dua akun kasir berbeda). Admin memang boleh membaca semua data, jadi hasilnya tidak bermakna. StarAI memberi peringatan bila token akun kedua ternyata milik pengguna yang sama.
+
+## Agen AI (usaha lanjutan otomatis)
+
+Bila login gagal atau cakupan hasil crawl sedikit, **agen AI** mengambil alih secara bertahap: membaca kode JavaScript aplikasi, mencari endpoint login sebenarnya beserta format body dan header wajibnya, mencoba login, lalu menambahkan endpoint API yang ditemukan ke cakupan uji. Batasan ditegakkan di kode, bukan diserahkan ke AI:
+
+- hanya host target dan backend yang dirujuk aplikasi (mis. project Supabase-nya); host lain ditolak,
+- hanya GET, kecuali percobaan login yang dibatasi 4 kali per scan agar akun tidak terkunci,
+- username, password, dan token **tidak pernah dikirim ke AI**: AI memakai placeholder yang diisi lokal, dan nilai rahasia disensor dari observasi,
+- maksimal 8 langkah dan 40 request.
+
+Agen butuh AI aktif (menu **Sistem & AI**). Bila AI mati, log menyebutkan alasannya dan scan tetap berjalan dengan cara otomatis biasa.
 
 ## Proyek, pengguna, dan 2FA
 

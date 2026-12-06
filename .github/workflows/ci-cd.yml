@@ -69,7 +69,7 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8800/api/scans)" = "401"
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8081/)" = "200"
           test "$(docker compose exec -T app python -m starai.admin jumlah-user | tr -d '[:space:]')" = "0"
-          for t in nmap gitleaks trivy nuclei osv-scanner dalfox nikto testssl bandit sqlmap ssh-audit ffuf arjun commix; do docker compose exec -T app sh -c "command -v $t" || { echo "$t tidak ada"; exit 1; }; done
+          for t in nmap gitleaks trivy nuclei osv-scanner dalfox nikto testssl bandit sqlmap ssh-audit ffuf arjun commix katana; do docker compose exec -T app sh -c "command -v $t" || { echo "$t tidak ada"; exit 1; }; done
           docker compose exec -T app osv-scanner --version | head -1 || true
           docker compose exec -T app dalfox --version || true
           docker compose exec -T app nikto -Version | head -3 || true
@@ -78,6 +78,7 @@ jobs:
           docker compose exec -T app bandit --version | head -1 || true
           docker compose exec -T app ssh-audit --help | head -2 || true
           docker compose exec -T app ffuf -V || true
+          docker compose exec -T app katana -version || true
           docker compose exec -T app arjun --help | head -2 || true
           docker compose exec -T app commix --version || true
           docker compose exec -T app gitleaks version

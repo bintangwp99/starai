@@ -21,6 +21,8 @@ DELAY = 0.15                       # jeda antar request agar tidak membebani tar
 LOGOUT = re.compile(r"(log-?out|sign-?out|keluar|logoff|/exit\b|delete|remove|destroy|hapus)", re.I)
 STATIC_EXT = re.compile(r"\.(png|jpe?g|gif|svg|ico|webp|avif|woff2?|ttf|eot|mp4|mp3|webm|pdf|zip|gz|css)(\?|$)", re.I)
 API_IN_JS = re.compile(r"""["'`](/(?:api|v\d|graphql|rest|auth|admin|user|users|account)[A-Za-z0-9_\-/.]*)["'`]""")
+JS_CHUNK = re.compile(r"""["'`]((?:\.{1,2}/|/)?[\w./-]*?[\w-]+\.js)["'`]""")
+MAX_JS = 40
 COMMON_SEEDS = ("/login", "/admin", "/dashboard", "/account", "/profile", "/api", "/user", "/search?q=test")
 TOKEN_KEYS = ("access_token", "accessToken", "token", "jwt", "id_token", "idToken", "auth_token", "authToken")
 # Kombinasi nama field login yang dicoba mode "auto" (saat field tidak ditentukan manual)
@@ -223,30 +225,29 @@ LOGIN_GUESSES = ("/api/auth/login", "/api/login", "/auth/login", "/api/v1/auth/l
                  "/login", "/signin", "/sign-in", "/masuk", "/user/login", "/account/login", "/admin/login", "/wp-login.php")
 
 
-def _session_ok(client: httpx.Client, target: str) -> bool:
-    """Apakah sesi saat ini membuka target tanpa diarahkan ke halaman login / 401."""
-    if not target:
-        return True
-    try:
-        r = client.get(target)
-    except httpx.HTTPError:
-        return False
-    return r.status_code < 400 and not any(i["type"] == "password" for f in parse_html(r.text).forms for i in f["inputs"])
-
-
 def _login_auto(client: httpx.Client, auth: AuthConfig, log: Log, target: str) -> bool:
     """Satu mode untuk semua: sesi yang diberikan (cookie/token), HTTP Basic, API JSON, lalu form HTML.
     URL login ditebak dari target bila tidak diisi."""
     if auth.value:
         kind = "Bearer token" if _looks_token(auth.value) else "cookie sesi"
-        ok = _session_ok(client, target)
-        log(f"Autentikasi otomatis: memakai {kind} yang diberikan ({'sesi valid' if ok else 'sesi belum terverifikasi'})")
-        if not auth.username:
-            return True
+        log(f"Autentikasi otomatis: memakai {kind} yang diberikan"
+            + (" (username/password tidak dipakai karena sesi sudah ada; tidak perlu login ulang)" if auth.username else ""))
+        return True
     if not (auth.username and auth.password):
-        if not auth.value:
-            log("Autentikasi otomatis dilewati: isi username + password, atau cookie/token sesi")
-        return bool(auth.value)
+        log("Autentikasi otomatis dilewati: isi username + password, atau cookie/token sesi")
+        return False
+    # 0) Backend Supabase (SPA): login lewat Supabase Auth bila konfigurasi ditemukan di JavaScript aplikasi
+    if target:
+        from . import supabase  # noqa: PLC0415
+        proj = supabase.discover(supabase.collect_texts(client, target), [], log)
+        if proj:
+            client.starai_sb = proj
+            tok, mfa = supabase.password_login(proj, auth.username, auth.password, log)
+            if tok:
+                client.starai_sb_token = tok
+                client.headers["Authorization"] = f"Bearer {tok}"
+                log("Autentikasi otomatis: BERHASIL via Supabase Auth")
+                return True
     base = f"{urlparse(target or auth.login_url).scheme}://{urlparse(target or auth.login_url).netloc}"
     # 1) HTTP Basic: target membalas 401 + WWW-Authenticate: Basic
     if target:
@@ -301,7 +302,7 @@ def _login_auto(client: httpx.Client, auth: AuthConfig, log: Log, target: str) -
     else:
         log("Autentikasi otomatis: GAGAL (HTTP Basic, API JSON, dan form HTML). Periksa kredensial atau isi URL login. "
             "Scan akan dangkal karena hanya menjangkau area publik.")
-    return bool(auth.value)
+    return False
 
 
 def login(client: httpx.Client, auth: AuthConfig, log: Log, target: str = "") -> bool:
@@ -346,6 +347,7 @@ class SiteMap:
     forms: list[dict] = field(default_factory=list)
     scripts: set[str] = field(default_factory=set)
     api_paths: set[str] = field(default_factory=set)
+    js_texts: list[str] = field(default_factory=list)
     requests: int = 0
 
 
@@ -419,13 +421,23 @@ def crawl(start: str, client: httpx.Client, log: Log, max_pages: int = 60, max_d
                 if full.startswith("http"):
                     q.append((full, depth + 1))
     # endpoint API yang disebut di bundle JavaScript (penting untuk SPA: React/Vue/Angular)
-    for js in list(sm.scripts)[:15]:
+    js_queue, js_seen = deque(list(sm.scripts)), set(sm.scripts)
+    while js_queue and len(sm.js_texts) < MAX_JS:
+        js = js_queue.popleft()
         try:
             time.sleep(DELAY)
             r = client.get(js)
             sm.requests += 1
         except httpx.HTTPError:
             continue
+        sm.js_texts.append(r.text[:4_000_000])
+        # chunk yang dimuat dinamis (Vite/Webpack: import("./Admin-abc123.js")) sering berisi konfigurasi API/Supabase
+        for chunk in JS_CHUNK.findall(r.text[:4_000_000]):
+            full = urldefrag(urljoin(js, chunk))[0]
+            if full not in js_seen and same_origin(full, start):
+                js_seen.add(full)
+                sm.scripts.add(full)
+                js_queue.append(full)
         for p in API_IN_JS.findall(r.text[:3_000_000]):
             if len(p) < 80 and not LOGOUT.search(p) and not STATIC_EXT.search(p):
                 sm.api_paths.add(p.rstrip("/") or "/")
