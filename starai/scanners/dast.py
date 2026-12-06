@@ -370,7 +370,7 @@ def run(target_url: str, log: Log, options: dict | None = None, secrets: dict | 
         with new_client(auth) as client:
             if auth.kind != "none":
                 log(f"Autentikasi: {auth.describe()}")
-                if not login(client, auth, log):
+                if not login(client, auth, log, target_url):
                     log("PERINGATAN: login tidak terkonfirmasi, scan dilanjutkan; halaman di balik login mungkin tidak terjangkau")
             sm = crawl(target_url, client, log, max_pages=max_pages)
             if not sm.pages:
@@ -384,11 +384,19 @@ def run(target_url: str, log: Log, options: dict | None = None, secrets: dict | 
             else:
                 log("Pemeriksaan bawaan tidak dipilih, dilewati")
             headers = _auth_headers(client)
-            urls = list(dict.fromkeys([target_url] + [p.url for p in sm.pages if p.status < 400 and "html" in p.ctype]))[:40]
+            urls = list(dict.fromkeys([target_url] + [p.url for p in sm.pages if p.status < 400 and ("html" in p.ctype or "json" in p.ctype)]))[:60]
     except httpx.HTTPError as e:
         log(f"DAST: target tidak dapat dihubungi ({e})")
         return findings
     from . import extra  # noqa: PLC0415
+    if enabled("DAST", "ffuf", options) and options.get("depth") != "cepat":
+        try:
+            found, fres = extra.ffuf_discover(sm.base, log, headers, max_seconds=180 if options.get("depth") == "standar" else 360,
+                                              module="DAST")
+            findings += fres
+            urls = list(dict.fromkeys(urls + found))[:80]
+        except Exception as e:  # noqa: BLE001
+            log(f"ffuf gagal: {e}")
     if enabled("DAST", "nuclei", options):
         try:
             log(f"Nuclei: template misconfig/exposure/xss/takeover pada {len(urls)} URL")

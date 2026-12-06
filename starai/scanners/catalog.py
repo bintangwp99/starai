@@ -18,6 +18,7 @@ CATALOG: dict[str, list[dict]] = {
         {"key": "builtin", "label": "Pemeriksaan bawaan StarAI", "bin": None,
          "desc": "Header keamanan, cookie, CORS, HTTPS/HSTS, ±40 berkas sensitif, listing direktori, error, source map, CSRF."},
         {"key": "nuclei", "label": "Nuclei", "bin": "nuclei", "desc": "Template misconfiguration, exposure, takeover, panel admin."},
+        {"key": "ffuf", "label": "ffuf", "bin": "ffuf", "desc": "Temukan endpoint/berkas tersembunyi (admin, backup, .env, API) lalu ikut diperiksa."},
         {"key": "nikto", "label": "Nikto", "bin": "nikto", "desc": "Ribuan pengecekan web server: berkas berbahaya, versi usang, konfigurasi salah."},
         {"key": "wapiti", "label": "Wapiti (pasif)", "bin": "wapiti",
          "desc": "Modul backup, htaccess, metode HTTP, CSRF, fingerprint CMS/teknologi. Lebih lama."},

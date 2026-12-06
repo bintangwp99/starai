@@ -34,7 +34,10 @@ app = FastAPI(title="StarAI", docs_url=None, redoc_url=None, openapi_url=None, l
 async def require_login(request: Request, call_next):
     path = request.url.path
     if path in PUBLIC or path.startswith("/static/"):
-        return await call_next(request)
+        resp = await call_next(request)
+        # selalu validasi ulang ke server (ETag) agar pembaruan UI langsung terlihat setelah deploy
+        resp.headers.setdefault("Cache-Control", "no-cache")
+        return resp
     user = auth.current_user(request.cookies.get(auth.COOKIE))
     if not user:
         if path.startswith("/api/"):
@@ -44,6 +47,8 @@ async def require_login(request: Request, call_next):
     resp = await call_next(request)
     if path.startswith("/api/"):
         resp.headers["Cache-Control"] = "no-store"
+    else:
+        resp.headers.setdefault("Cache-Control", "no-cache")
     return resp
 
 
@@ -335,11 +340,16 @@ def create_scan(body: ScanIn, request: Request):
             return None
         if wa.kind not in ("cookie", "bearer", "header", "basic", "form", "json", "auto"):
             raise HTTPException(400, f"Jenis autentikasi {label} tidak dikenal.")
-        if wa.kind in ("form", "json", "auto"):
-            if not (wa.login_url and wa.username and wa.password):
-                raise HTTPException(400, f"Login otomatis/form/API ({label}) butuh URL login, username, dan password.")
-            if not re.match(r"^https?://", wa.login_url) or (url and urlparse(wa.login_url).hostname != urlparse(url).hostname):
-                raise HTTPException(400, f"URL login {label} harus http(s) dan berada di domain yang sama dengan target.")
+        if wa.kind == "auto":
+            if not ((wa.username and wa.password) or wa.value):
+                raise HTTPException(400, f"Kredensial {label}: isi username + password, atau cookie/token sesi.")
+            if bool(wa.username) != bool(wa.password):
+                raise HTTPException(400, f"Kredensial {label}: username dan password harus diisi keduanya.")
+        if wa.kind in ("form", "json") and not (wa.login_url and wa.username and wa.password):
+            raise HTTPException(400, f"Login form/API ({label}) butuh URL login, username, dan password.")
+        if wa.login_url and (not re.match(r"^https?://", wa.login_url) or
+                             (url and urlparse(wa.login_url).hostname != urlparse(url).hostname)):
+            raise HTTPException(400, f"URL login {label} harus http(s) dan berada di domain yang sama dengan target.")
         if wa.kind in ("cookie", "bearer", "header") and not wa.value:
             raise HTTPException(400, f"Nilai cookie/token/header ({label}) wajib diisi.")
         if wa.kind == "header" and not re.match(r"^[A-Za-z0-9\-]+$", wa.header_name):

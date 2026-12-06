@@ -114,7 +114,7 @@ def run(target_url: str, sm: SiteMap, client_a: httpx.Client, auth_a: AuthConfig
     client_b = None
     if auth_b and auth_b.kind != "none":
         client_b = new_client(auth_b)
-        if not login(client_b, auth_b, log) and auth_b.kind in ("form", "json"):
+        if not login(client_b, auth_b, log, target_url) and auth_b.kind in ("form", "json", "auto"):
             log("IDOR: login akun kedua gagal; uji antar-akun dilewati")
             client_b.close()
             client_b = None

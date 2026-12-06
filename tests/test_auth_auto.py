@@ -90,3 +90,69 @@ def test_auto_wrong_credentials_fail(srv):
     auth = AuthConfig(kind="auto", login_url=base + "/login", username="u", password="salah")
     with new_client(auth) as c:
         assert login(c, auth, lambda m: None) is False
+
+
+class GuessHandler(BaseHTTPRequestHandler):
+    """Login API di /api/auth/login (tidak diberi tahu ke scanner), area /app terlindung; /basic pakai HTTP Basic."""
+
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body=b"", ctype="application/json", extra=None):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):  # noqa: N802
+        if self.path == "/api/auth/login":
+            return self._send(405, b'{"detail":"Method Not Allowed"}')
+        if self.path == "/basic":
+            if self.headers.get("Authorization", "").startswith("Basic "):
+                return self._send(200, b"<h1>ok</h1>", "text/html")
+            return self._send(401, b"auth", "text/plain", {"WWW-Authenticate": 'Basic realm="x"'})
+        if self.path == "/app":
+            ok = "sid=s1" in self.headers.get("Cookie", "")
+            return self._send(200 if ok else 401, b"<h1>dashboard</h1>" if ok else b"login", "text/html")
+        return self._send(404, b"no", "text/plain")
+
+    def do_POST(self):  # noqa: N802
+        data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        if self.path == "/api/auth/login" and data.get("email") == "a@b.c" and data.get("password") == "p":
+            return self._send(200, json.dumps({"data": {"accessToken": "jwt-" + "y" * 30}}).encode())
+        return self._send(401, b'{"error":"invalid"}')
+
+
+@pytest.fixture
+def gsrv():
+    s = ThreadingHTTPServer(("127.0.0.1", 0), GuessHandler)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{s.server_address[1]}"
+    s.shutdown()
+
+
+def test_auto_guesses_login_url(gsrv):
+    auth = AuthConfig(kind="auto", username="a@b.c", password="p")
+    msgs = []
+    with new_client(auth) as c:
+        assert login(c, auth, msgs.append, gsrv + "/") is True
+        assert c.headers["Authorization"] == "Bearer jwt-" + "y" * 30
+    assert any("/api/auth/login" in m for m in msgs)
+
+
+def test_auto_http_basic(gsrv):
+    auth = AuthConfig(kind="auto", username="u", password="p")
+    with new_client(auth) as c:
+        assert login(c, auth, lambda m: None, gsrv + "/basic") is True
+        assert c.get(gsrv + "/basic").status_code == 200
+
+
+def test_auto_uses_given_cookie_and_token():
+    ck = AuthConfig(kind="auto", value="sid=s1; other=2")
+    with new_client(ck) as c:
+        assert c.headers["Cookie"] == "sid=s1; other=2"
+    tk = AuthConfig(kind="auto", value="eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc")
+    with new_client(tk) as c:
+        assert c.headers["Authorization"].startswith("Bearer eyJ")

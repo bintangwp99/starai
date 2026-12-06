@@ -222,7 +222,7 @@ const MODULE_UI = {
     title: "DAST", sub: "Pengujian aplikasi berjalan",
     desc: "Menjelajahi aplikasi (crawler + endpoint dari JavaScript) lalu memeriksa header keamanan, cookie, CORS, HTTPS/HSTS, berkas sensitif (.env, .git, backup), listing direktori, kebocoran error, source map, CSRF, dan template Nuclei.",
     fields: `<label>URL aplikasi<input name="target_url" required placeholder="https://app.contoh.id"></label>
-      ${depthField("Kedalaman crawl", ["cepat|Cepat (±20 halaman)", "standar|Standar (±60 halaman)", "menyeluruh|Menyeluruh (±150 halaman)"])}
+      ${depthField("Kedalaman crawl", ["cepat|Cepat (±30 halaman)", "standar|Standar (±90 halaman + ffuf)", "menyeluruh|Menyeluruh (±200 halaman, lama)"])}
       ${authBlock()}`,
   },
   VA: {
@@ -244,10 +244,10 @@ const MODULE_UI = {
     title: "Pentest", sub: "Penetration testing terpandu (PTES / OWASP WSTG)",
     desc: "Uji aktif pada setiap parameter, form, dan endpoint API: SQL injection (error/boolean/time), XSS, SSTI, path traversal, command injection, open redirect, CRLF, kontrol akses tanpa login, API tanpa autentikasi, GraphQL, JWT, dan perlindungan brute force. Payload non-destruktif.",
     fields: `<label>URL aplikasi<input name="target_url" required placeholder="https://app.contoh.id"></label>
-      <div class="cols2">${depthField("Kedalaman crawl", ["cepat|Cepat", "standar|Standar", "menyeluruh|Menyeluruh"])}
+      <div class="cols2">${depthField("Kedalaman crawl", ["cepat|Cepat (±30 halaman)", "standar|Standar (±90 halaman + ffuf, ZAP)", "menyeluruh|Menyeluruh (±200 halaman, lama)"])}
       <div><span class="flabel">Level pengujian</span><div class="checks">
-        <label class="chk"><input type="radio" name="pentest_level" value="aman" checked> Aman (parameter URL)</label>
-        <label class="chk"><input type="radio" name="pentest_level" value="standar"> Standar (+form POST, time-based, cmd injection, brute force, IDOR enumerasi)</label></div></div></div>
+        <label class="chk"><input type="radio" name="pentest_level" value="aman"> Aman (parameter URL)</label>
+        <label class="chk"><input type="radio" name="pentest_level" value="standar" checked> Standar (+form POST, time-based, cmd injection, brute force, IDOR enumerasi)</label></div></div></div>
       <p class="hint warnline">Level standar mengirim form (bisa membuat data uji, mis. pesan kontak) dan 8 percobaan login gagal dengan username acak. Jalankan di staging bila memungkinkan.</p>
       <div><span class="flabel">Mode</span><div class="checks">${Object.entries(MODE_LABEL).map(([k, v]) => `<label class="chk"><input type="radio" name="mode" value="${k}" ${k === "greybox" ? "checked" : ""}> ${v}</label>`).join("")}</div></div>
       ${authBlock()}
@@ -259,23 +259,17 @@ function depthField(label, opts) {
 }
 function authBlock(n = "") {
   const idor = n === "2";
-  return `<details class="authbox"${idor ? "" : ""}><summary>${idor ? "Akun kedua (opsional, untuk uji IDOR antar-akun)" : "Kredensial aplikasi (opsional, untuk menguji halaman di balik login)"}</summary>
+  return `<details class="authbox" ${idor ? "" : "open"}><summary>${idor ? "Akun kedua (opsional, untuk uji IDOR antar-akun)" : "Kredensial aplikasi (disarankan: scan jauh lebih dalam bila bisa login)"}</summary>
     <p class="hint">${idor ? "Isi akun uji KEDUA yang berbeda. StarAI mencoba membaca objek milik akun utama memakai sesi akun ini; bila berhasil = IDOR/BOLA. " + AUTH_HELP : AUTH_HELP + " Gunakan akun uji khusus, bukan akun admin produksi."}</p>
-    <label>Jenis autentikasi<select name="auth${n}_kind">
-      <option value="none">Tanpa login</option><option value="auto">Otomatis — coba semua cara (rekomendasi)</option>
-      <option value="form">Form login (HTML)</option><option value="json">Login API (JSON, SPA)</option>
-      <option value="cookie">Cookie sesi</option><option value="bearer">Bearer token / JWT</option><option value="header">Header kustom</option>
-      <option value="basic">HTTP Basic</option></select></label>
-    <p class="hint" data-auth${n}="auto">Cukup isi URL login + username + password. StarAI mencoba login API JSON lalu form HTML otomatis. <b>MFA/OTP tidak bisa dilewati otomatis</b> — untuk aplikasi ber-MFA, login manual di browser lalu pakai "Cookie sesi" / "Bearer token" di bawah.</p>
-    <div data-auth${n}="form json auto"><label>URL login<input name="login${n}_url" placeholder="https://app.contoh.id/login atau /api/auth/login"></label></div>
-    <div class="cols2" data-auth${n}="form json basic auto"><label>Username / email<input name="auth${n}_user" autocomplete="off"></label>
+    <p class="hint">Otomatis: StarAI mencoba sendiri HTTP Basic, login API JSON, dan form HTML. URL login boleh dikosongkan, nanti ditebak dari pola umum (/login, /api/auth/login, dll.). Kosongkan semua untuk scan tanpa login.</p>
+    <div class="cols2"><label>Username / email<input name="auth${n}_user" autocomplete="off"></label>
       <label>Password<input name="auth${n}_pass" type="password" autocomplete="off"></label></div>
-    <div class="cols2" data-auth${n}="form json auto"><label>Nama field username (opsional)<input name="user${n}_field" placeholder="otomatis / email"></label>
-      <label>Nama field password (opsional)<input name="pass${n}_field" placeholder="otomatis / password"></label></div>
-    <div data-auth${n}="header"><label>Nama header<input name="header${n}_name" placeholder="X-API-Key"></label></div>
-    <div data-auth${n}="cookie bearer header"><label data-auth-label${n}>Nilai<textarea name="auth${n}_value" rows="2" placeholder=""></textarea></label></div>
-    <p class="hint" data-auth${n}="cookie bearer">Cara termudah untuk aplikasi ber-MFA: login manual, buka DevTools → Application/Network, salin cookie sesi atau token ke sini.</p>
-    <p class="hint" data-auth${n}="json">Token dari respons login (field token/access_token/jwt) otomatis dipakai sebagai Bearer.</p>
+    <label>URL login (opsional)<input name="login${n}_url" placeholder="kosongkan = deteksi otomatis, atau /api/auth/login"></label>
+    <label>Cookie / token sesi (opsional, wajib untuk aplikasi ber-MFA/OTP)<textarea name="auth${n}_value" rows="2" placeholder="sessionid=...; csrftoken=...   atau   eyJhbGciOi... (JWT)"></textarea></label>
+    <p class="hint"><b>Aplikasi ber-MFA/OTP:</b> login otomatis tidak bisa melewati kode OTP. Login manual di browser, buka DevTools (F12) → Application → Cookies, atau Network → header Authorization, lalu salin ke kolom di atas.</p>
+    <details class="adv"><summary class="small">Lanjutan: nama field login</summary><div class="cols2">
+      <label>Nama field username<input name="user${n}_field" placeholder="otomatis"></label>
+      <label>Nama field password<input name="pass${n}_field" placeholder="otomatis"></label></div></details>
   </details>`;
 }
 
@@ -299,16 +293,8 @@ function buildModuleViews() {
       <div class="card" data-logcard hidden><div class="row-between"><h3>Log scan <span class="pill" data-status></span></h3><button data-open hidden>Lihat hasil</button></div><pre class="term" data-log></pre></div>
       <div class="card"><h3>Riwayat ${ui.title}</h3><table class="tbl"><thead><tr><th>#</th><th>Proyek</th><th>Target</th><th>Mulai</th><th>Status</th><th>Temuan</th><th></th></tr></thead><tbody data-hist></tbody></table></div>`;
     const form = $("form", sec);
-    const syncAuth = (n) => {
-      const kind = form[`auth${n}_kind`]?.value;
-      if (!kind) return;
-      $$(`[data-auth${n}]`, form).forEach((el) => el.hidden = !el.dataset[n ? "auth2" : "auth"].split(" ").includes(kind));
-      const lbl = $(`[data-auth-label${n}]`, form);
-      if (lbl) lbl.firstChild.textContent = { cookie: "Cookie (nama=nilai; nama2=nilai2)", bearer: "Token", header: "Nilai header" }[kind] || "Nilai";
-    };
     const sync = () => {
       $("button[type=submit]", form).disabled = !(form.consent.checked && form.consent_by.value.trim());
-      syncAuth(""); syncAuth("2");
     };
     form.addEventListener("input", sync); form.addEventListener("change", sync); sync();
     form.project.onchange = () => { setProject(form.project.value); prefill(form); };
@@ -325,13 +311,12 @@ async function submitScan(m, form, sec) {
     project: g("project"), modules: [m], consent: form.consent.checked, consent_by: g("consent_by"),
     target_url: g("target_url"), repo_path: g("repo_path"), server_host: g("server_host"),
     mode: g("mode") || (m === "SAST" ? "whitebox" : "blackbox"), depth: g("depth") || "standar",
-    pentest_level: g("pentest_level") || "aman", branch: g("branch"), git_token: g("git_token"),
+    pentest_level: g("pentest_level") || "standar", branch: g("branch"), git_token: g("git_token"),
   };
   const readAuth = (n) => {
-    const kind = g(`auth${n}_kind`);
-    if (!kind || kind === "none") return null;
-    const a = { kind, value: g(`auth${n}_value`), header_name: g(`header${n}_name`), username: g(`auth${n}_user`),
-      password: fd.get(`auth${n}_pass`) || "", login_url: g(`login${n}_url`), user_field: g(`user${n}_field`), pass_field: g(`pass${n}_field`) };
+    const a = { kind: "auto", value: g(`auth${n}_value`), username: g(`auth${n}_user`), password: fd.get(`auth${n}_pass`) || "",
+      login_url: g(`login${n}_url`), user_field: g(`user${n}_field`), pass_field: g(`pass${n}_field`) };
+    if (!a.value && !a.username && !a.password) return null;
     if (a.login_url.startsWith("/") && body.target_url) a.login_url = new URL(a.login_url, body.target_url).href;
     return a;
   };

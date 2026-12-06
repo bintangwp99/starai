@@ -345,7 +345,8 @@ def dalfox_scan(urls: list[str], log: Log, headers: list[str] | None = None, tim
 WORDLIST = Path(__file__).parent / "wordlists" / "content.txt"
 
 
-def ffuf_discover(base: str, log: Log, headers: list[str] | None = None, max_seconds: int = 240) -> tuple[list[str], list[Finding]]:
+def ffuf_discover(base: str, log: Log, headers: list[str] | None = None, max_seconds: int = 240,
+                  module: str = "Pentest") -> tuple[list[str], list[Finding]]:
     """Temukan endpoint/berkas tersembunyi. Return (url yang ditemukan untuk diuji lebih lanjut, temuan menarik)."""
     if not WORDLIST.exists():
         return [], []
@@ -368,12 +369,12 @@ def ffuf_discover(base: str, log: Log, headers: list[str] | None = None, max_sec
             found.append(url)
         if status in (401, 403):      # ada tapi terlindung: kandidat uji kontrol akses/IDOR
             found.append(url)
-            res.append(Finding("Pentest", "ffuf", "ffuf-protected", f"Endpoint terlindung ditemukan (HTTP {status}): {urlparse(url).path}",
+            res.append(Finding(module, "ffuf", "ffuf-protected", f"Endpoint terlindung ditemukan (HTTP {status}): {urlparse(url).path}",
                                "info", url, cwe="CWE-200", evidence=f"ffuf: {url} -> HTTP {status}",
                                description="Endpoint tersembunyi yang membalas 401/403. Periksa apakah otorisasinya benar (kandidat IDOR/akses).",
                                steps=f"curl -sI '{url}'"))
         elif re.search(r"/(\.env|\.git|backup|dump|\.sql|phpinfo|actuator|swagger|adminer|phpmyadmin)", url, re.I) and status < 400:
-            res.append(Finding("Pentest", "ffuf", "ffuf-sensitive", f"Berkas/endpoint sensitif terekspos: {urlparse(url).path}",
+            res.append(Finding(module, "ffuf", "ffuf-sensitive", f"Berkas/endpoint sensitif terekspos: {urlparse(url).path}",
                                "medium", url, cwe="CWE-538", evidence=f"ffuf: {url} -> HTTP {status}",
                                remediation="Hapus dari produksi atau batasi aksesnya.", steps=f"curl -s '{url}'"))
     log(f"ffuf: {len(found)} endpoint ditemukan dari {WORDLIST.name}, {len(res)} menarik")

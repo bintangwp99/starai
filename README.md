@@ -36,11 +36,11 @@ Level pentest: **aman** (parameter URL saja) atau **standar** (+form POST, time-
 
 ### Kredensial (scan terautentikasi)
 
-DAST dan Pentest mendukung: **Otomatis** (isi URL login + username + password; StarAI mencoba login API JSON lalu form HTML dan memakai mana yang berhasil — rekomendasi bila ragu), form login HTML (token CSRF diisi otomatis), login API JSON (token dari respons dipakai sebagai Bearer, cocok untuk SPA), cookie sesi, Bearer/JWT, header kustom, dan HTTP Basic. VA mendukung SSH (password atau private key). SAST mendukung token Git untuk repo privat.
+DAST dan Pentest memakai **satu form kredensial otomatis** (tanpa memilih jenis): isi username + password, dan StarAI mencoba sendiri HTTP Basic, login API JSON (token dari respons dipakai sebagai Bearer), dan form HTML (token CSRF diisi otomatis). URL login boleh dikosongkan; StarAI menebak dari pola umum (`/login`, `/api/auth/login`, `/signin`, dll.). Kolom *cookie/token sesi* opsional: string `nama=nilai` dipakai sebagai Cookie, JWT/token dipakai sebagai Bearer. Endpoint API yang ditemukan di bundle JavaScript ikut dijelajahi (penting untuk SPA), dan DAST kini juga memakai ffuf. VA mendukung SSH (password atau private key). SAST mendukung token Git untuk repo privat.
 
 **Kedalaman scan bergantung pada keberhasilan login.** Bila login gagal, crawler hanya menjangkau halaman publik sehingga scan terasa sangat singkat — log akan memberi peringatan. Scan terasa dangkal hampir selalu berarti login tidak berhasil, bukan scanner-nya lemah.
 
-**Aplikasi target ber-MFA/OTP:** login otomatis (dan form/JSON) **tidak bisa melewati faktor kedua**. Untuk target seperti ini, login manual di browser, salin **cookie sesi** atau **Bearer token** dari DevTools, lalu pilih jenis "Cookie sesi" / "Bearer token" di StarAI — sesi yang sudah jadi melewati MFA. Alternatif: pakai akun uji tanpa MFA. (Catatan: MFA ini di aplikasi yang *discan*, berbeda dari 2FA di StarAI sendiri.)
+**Aplikasi target ber-MFA/OTP:** login otomatis (dan form/JSON) **tidak bisa melewati faktor kedua**. Untuk target seperti ini, login manual di browser, salin **cookie sesi** atau **Bearer token** dari DevTools, lalu tempel ke kolom "Cookie / token sesi" di StarAI — sesi yang sudah jadi melewati MFA. Alternatif: pakai akun uji tanpa MFA. (Catatan: MFA ini di aplikasi yang *discan*, berbeda dari 2FA di StarAI sendiri.)
 
 Kredensial **hanya ada di memori selama scan**. Database hanya menyimpan deskripsinya (mis. "Login form sebagai 'tester'"), dan nilai rahasia disensor dari bukti dan log. Gunakan akun uji, bukan akun admin produksi.
 
