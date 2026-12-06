@@ -333,11 +333,11 @@ def create_scan(body: ScanIn, request: Request):
     def _web_auth(wa: WebAuthIn | None, label: str) -> AuthConfig | None:
         if not wa or wa.kind == "none":
             return None
-        if wa.kind not in ("cookie", "bearer", "header", "basic", "form", "json"):
+        if wa.kind not in ("cookie", "bearer", "header", "basic", "form", "json", "auto"):
             raise HTTPException(400, f"Jenis autentikasi {label} tidak dikenal.")
-        if wa.kind in ("form", "json"):
+        if wa.kind in ("form", "json", "auto"):
             if not (wa.login_url and wa.username and wa.password):
-                raise HTTPException(400, f"Login form/API ({label}) butuh URL login, username, dan password.")
+                raise HTTPException(400, f"Login otomatis/form/API ({label}) butuh URL login, username, dan password.")
             if not re.match(r"^https?://", wa.login_url) or (url and urlparse(wa.login_url).hostname != urlparse(url).hostname):
                 raise HTTPException(400, f"URL login {label} harus http(s) dan berada di domain yang sama dengan target.")
         if wa.kind in ("cookie", "bearer", "header") and not wa.value:

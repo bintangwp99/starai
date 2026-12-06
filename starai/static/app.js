@@ -262,16 +262,19 @@ function authBlock(n = "") {
   return `<details class="authbox"${idor ? "" : ""}><summary>${idor ? "Akun kedua (opsional, untuk uji IDOR antar-akun)" : "Kredensial aplikasi (opsional, untuk menguji halaman di balik login)"}</summary>
     <p class="hint">${idor ? "Isi akun uji KEDUA yang berbeda. StarAI mencoba membaca objek milik akun utama memakai sesi akun ini; bila berhasil = IDOR/BOLA. " + AUTH_HELP : AUTH_HELP + " Gunakan akun uji khusus, bukan akun admin produksi."}</p>
     <label>Jenis autentikasi<select name="auth${n}_kind">
-      <option value="none">Tanpa login</option><option value="form">Form login (HTML)</option><option value="json">Login API (JSON, SPA)</option>
+      <option value="none">Tanpa login</option><option value="auto">Otomatis — coba semua cara (rekomendasi)</option>
+      <option value="form">Form login (HTML)</option><option value="json">Login API (JSON, SPA)</option>
       <option value="cookie">Cookie sesi</option><option value="bearer">Bearer token / JWT</option><option value="header">Header kustom</option>
       <option value="basic">HTTP Basic</option></select></label>
-    <div data-auth${n}="form json"><label>URL login<input name="login${n}_url" placeholder="https://app.contoh.id/login atau /api/auth/login"></label></div>
-    <div class="cols2" data-auth${n}="form json basic"><label>Username / email<input name="auth${n}_user" autocomplete="off"></label>
+    <p class="hint" data-auth${n}="auto">Cukup isi URL login + username + password. StarAI mencoba login API JSON lalu form HTML otomatis. <b>MFA/OTP tidak bisa dilewati otomatis</b> — untuk aplikasi ber-MFA, login manual di browser lalu pakai "Cookie sesi" / "Bearer token" di bawah.</p>
+    <div data-auth${n}="form json auto"><label>URL login<input name="login${n}_url" placeholder="https://app.contoh.id/login atau /api/auth/login"></label></div>
+    <div class="cols2" data-auth${n}="form json basic auto"><label>Username / email<input name="auth${n}_user" autocomplete="off"></label>
       <label>Password<input name="auth${n}_pass" type="password" autocomplete="off"></label></div>
-    <div class="cols2" data-auth${n}="form json"><label>Nama field username (opsional)<input name="user${n}_field" placeholder="otomatis / email"></label>
+    <div class="cols2" data-auth${n}="form json auto"><label>Nama field username (opsional)<input name="user${n}_field" placeholder="otomatis / email"></label>
       <label>Nama field password (opsional)<input name="pass${n}_field" placeholder="otomatis / password"></label></div>
     <div data-auth${n}="header"><label>Nama header<input name="header${n}_name" placeholder="X-API-Key"></label></div>
     <div data-auth${n}="cookie bearer header"><label data-auth-label${n}>Nilai<textarea name="auth${n}_value" rows="2" placeholder=""></textarea></label></div>
+    <p class="hint" data-auth${n}="cookie bearer">Cara termudah untuk aplikasi ber-MFA: login manual, buka DevTools → Application/Network, salin cookie sesi atau token ke sini.</p>
     <p class="hint" data-auth${n}="json">Token dari respons login (field token/access_token/jwt) otomatis dipakai sebagai Bearer.</p>
   </details>`;
 }

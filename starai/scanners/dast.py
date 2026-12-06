@@ -363,7 +363,7 @@ def run(target_url: str, log: Log, options: dict | None = None, secrets: dict | 
         return []
     options, secrets = options or {}, secrets or {}
     auth = AuthConfig.from_dict(secrets.get("web"))
-    max_pages = {"cepat": 20, "standar": 60, "menyeluruh": 150}.get(options.get("depth", "standar"), 60)
+    max_pages = {"cepat": 30, "standar": 90, "menyeluruh": 200}.get(options.get("depth", "standar"), 90)
     findings: list[Finding] = []
     headers: list[str] = []
     try:

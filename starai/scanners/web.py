@@ -23,6 +23,12 @@ STATIC_EXT = re.compile(r"\.(png|jpe?g|gif|svg|ico|webp|avif|woff2?|ttf|eot|mp4|
 API_IN_JS = re.compile(r"""["'`](/(?:api|v\d|graphql|rest|auth|admin|user|users|account)[A-Za-z0-9_\-/.]*)["'`]""")
 COMMON_SEEDS = ("/login", "/admin", "/dashboard", "/account", "/profile", "/api", "/user", "/search?q=test")
 TOKEN_KEYS = ("access_token", "accessToken", "token", "jwt", "id_token", "idToken", "auth_token", "authToken")
+# Kombinasi nama field login yang dicoba mode "auto" (saat field tidak ditentukan manual)
+JSON_LOGIN_FIELDS = (("username", "password"), ("email", "password"), ("user", "password"),
+                     ("login", "password"), ("identifier", "password"), ("phone", "password"), ("name", "password"))
+# Penanda bahwa server meminta faktor kedua (OTP/TOTP) — login otomatis tidak bisa melewatinya
+MFA_MARK = re.compile(r"(one[- ]?time (password|code)|\botp\b|\b2fa\b|two[- ]?factor|\bmfa\b|verification code|"
+                      r"kode (verifikasi|otp|keamanan|sekali)|authenticator|\btotp\b|enter.{0,20}code|masukkan kode)", re.I)
 
 
 # ---------------- kredensial ----------------
@@ -53,6 +59,8 @@ class AuthConfig:
             return f"Header kustom {self.header_name}"
         if self.kind == "basic":
             return f"HTTP Basic sebagai '{self.username}'"
+        if self.kind == "auto":
+            return f"Login otomatis (coba API JSON & form) sebagai '{self.username}' lewat {self.login_url}"
         if self.kind in ("form", "json"):
             return f"Login {'form' if self.kind == 'form' else 'API JSON'} sebagai '{self.username}' lewat {self.login_url}"
         return "Tanpa autentikasi"
@@ -126,53 +134,114 @@ def _find_token(data) -> str:
     return ""
 
 
+def _json_login(client: httpx.Client, url: str, user: str, pw: str, user_field: str, pass_field: str,
+                log: Log) -> tuple[bool, bool]:
+    """Coba login API JSON dengan satu/beberapa kombinasi nama field. Mengembalikan (berhasil, terdeteksi_MFA)."""
+    combos = [(user_field or "username", pass_field or "password")] if (user_field or pass_field) else list(JSON_LOGIN_FIELDS)
+    mfa = False
+    for ufk, pfk in combos:
+        try:
+            r = client.post(url, json={ufk: user, pfk: pw})
+        except httpx.HTTPError as e:
+            log(f"Login API JSON ({ufk}): gagal menghubungi — {e}")
+            continue
+        token = ""
+        try:
+            token = _find_token(r.json())
+        except ValueError:
+            pass
+        if r.status_code < 500 and MFA_MARK.search(r.text[:4000]):
+            mfa = True
+        if token:
+            client.headers["Authorization"] = f"Bearer {token}"
+            log(f"Login API JSON: token diterima (field {ufk}/{pfk}, HTTP {r.status_code})")
+            return True, mfa
+        if r.status_code < 400 and client.cookies:
+            log(f"Login API JSON: cookie sesi diterima (field {ufk}/{pfk}, HTTP {r.status_code})")
+            return True, mfa
+    return False, mfa
+
+
+def _form_login(client: httpx.Client, auth: AuthConfig, log: Log) -> tuple[bool, bool]:
+    """Login form HTML: isi semua input (termasuk CSRF tersembunyi). Mengembalikan (berhasil, terdeteksi_MFA)."""
+    try:
+        page = client.get(auth.login_url)
+    except httpx.HTTPError as e:
+        log(f"Login form: gagal membuka halaman login — {e}")
+        return False, False
+    forms = [f for f in parse_html(page.text).forms if any(i["type"] == "password" for i in f["inputs"])]
+    if not forms:
+        log("Login form: form dengan input password tidak ditemukan di halaman login")
+        return False, False
+    f = forms[0]
+    data = {i["name"]: i["value"] for i in f["inputs"] if i["type"] not in ("submit", "button", "checkbox", "radio")}
+    pw_name = auth.pass_field or next(i["name"] for i in f["inputs"] if i["type"] == "password")
+    user_name = auth.user_field or next(
+        (i["name"] for i in f["inputs"] if i["type"] in ("text", "email") and re.search(r"user|email|login|name|akun", i["name"], re.I)),
+        next((i["name"] for i in f["inputs"] if i["type"] in ("text", "email")), "username"))
+    data[user_name], data[pw_name] = auth.username, auth.password
+    action = urljoin(str(page.url), f["action"] or str(page.url))
+    before = set(client.cookies.keys())
+    try:
+        r = client.post(action, data=data) if f["method"] == "post" else client.get(action, params=data)
+    except httpx.HTTPError as e:
+        log(f"Login form: gagal mengirim kredensial — {e}")
+        return False, False
+    still_login = any(i["type"] == "password" for fm in parse_html(r.text).forms for i in fm["inputs"])
+    new_cookie = bool(set(client.cookies.keys()) - before) or bool(client.cookies)
+    mfa = bool(r.status_code < 500 and MFA_MARK.search(r.text[:4000]))
+    ok = r.status_code < 400 and not still_login and new_cookie
+    if ok:
+        client.starai_landing = str(r.url)  # halaman setelah login ikut dijelajahi
+    log(f"Login form: HTTP {r.status_code}, {'berhasil' if ok else 'mungkin gagal (form login masih tampil atau tidak ada cookie sesi)'}")
+    return ok, mfa
+
+
+def _mfa_note(log: Log):
+    log("CATATAN: server tampaknya meminta kode OTP/MFA sebagai langkah kedua. Login otomatis TIDAK bisa melewati MFA. "
+        "Solusi: login manual di browser, salin Cookie sesi atau Bearer token dari DevTools, lalu pilih jenis "
+        "'Cookie sesi' / 'Bearer token' di StarAI; atau gunakan akun uji tanpa MFA.")
+
+
 def login(client: httpx.Client, auth: AuthConfig, log: Log) -> bool:
-    """Login form/JSON. Cookie sesi tersimpan di client; token JSON dipasang sebagai Bearer."""
-    if auth.kind not in ("form", "json"):
+    """Login form/JSON/auto. Cookie sesi tersimpan di client; token JSON dipasang sebagai Bearer."""
+    if auth.kind not in ("form", "json", "auto"):
         return True
     if not (auth.login_url and auth.username):
         log("Login dilewati: URL login atau username kosong")
         return False
-    try:
-        if auth.kind == "json":
-            body = {auth.user_field or "username": auth.username, auth.pass_field or "password": auth.password}
-            r = client.post(auth.login_url, json=body)
-            token = ""
-            try:
-                token = _find_token(r.json())
-            except ValueError:
-                pass
-            if token:
-                client.headers["Authorization"] = f"Bearer {token}"
-            ok = r.status_code < 400 and (bool(token) or bool(client.cookies))
-            log(f"Login API JSON: HTTP {r.status_code}, {'token diterima' if token else 'cookie ' + str(len(client.cookies)) if client.cookies else 'tanpa token/cookie'}")
-            return ok
-        # form HTML: ambil halaman login, isi semua input (termasuk token CSRF tersembunyi)
-        page = client.get(auth.login_url)
-        forms = [f for f in parse_html(page.text).forms if any(i["type"] == "password" for i in f["inputs"])]
-        if not forms:
-            log("Login form: form dengan input password tidak ditemukan di halaman login")
-            return False
-        f = forms[0]
-        data = {i["name"]: i["value"] for i in f["inputs"] if i["type"] not in ("submit", "button", "checkbox", "radio")}
-        pw_name = auth.pass_field or next(i["name"] for i in f["inputs"] if i["type"] == "password")
-        user_name = auth.user_field or next(
-            (i["name"] for i in f["inputs"] if i["type"] in ("text", "email") and re.search(r"user|email|login|name|akun", i["name"], re.I)),
-            next((i["name"] for i in f["inputs"] if i["type"] in ("text", "email")), "username"))
-        data[user_name], data[pw_name] = auth.username, auth.password
-        action = urljoin(str(page.url), f["action"] or str(page.url))
-        before = set(client.cookies.keys())
-        r = client.post(action, data=data) if f["method"] == "post" else client.get(action, params=data)
-        still_login = any(i["type"] == "password" for fm in parse_html(r.text).forms for i in fm["inputs"])
-        new_cookie = bool(set(client.cookies.keys()) - before) or bool(client.cookies)
-        ok = r.status_code < 400 and not still_login and new_cookie
-        if ok:
-            client.starai_landing = str(r.url)  # halaman setelah login ikut dijelajahi
-        log(f"Login form: HTTP {r.status_code}, {'berhasil' if ok else 'mungkin gagal (form login masih tampil atau tidak ada cookie sesi)'}")
+
+    if auth.kind == "json":
+        ok, mfa = _json_login(client, auth.login_url, auth.username, auth.password, auth.user_field, auth.pass_field, log)
+        if not ok:
+            log("Login API JSON: GAGAL (tidak ada token/cookie). Periksa URL login, nama field, atau kredensial.")
+            if mfa:
+                _mfa_note(log)
         return ok
-    except httpx.HTTPError as e:
-        log(f"Login gagal: {e}")
-        return False
+
+    if auth.kind == "form":
+        ok, mfa = _form_login(client, auth, log)
+        if not ok and mfa:
+            _mfa_note(log)
+        return ok
+
+    # auto: coba API JSON dulu, lalu form HTML
+    log(f"Login otomatis: mencoba beberapa cara login untuk '{auth.username}' di {auth.login_url}")
+    ok, mfa_json = _json_login(client, auth.login_url, auth.username, auth.password, auth.user_field, auth.pass_field, log)
+    if ok:
+        client.starai_landing = getattr(client, "starai_landing", "") or auth.login_url
+        log("Login otomatis: BERHASIL via API JSON")
+        return True
+    ok, mfa_form = _form_login(client, AuthConfig(**{**auth.__dict__, "kind": "form"}), log)
+    if ok:
+        log("Login otomatis: BERHASIL via form HTML")
+        return True
+    if mfa_json or mfa_form:
+        _mfa_note(log)
+    else:
+        log("Login otomatis: GAGAL via API JSON maupun form HTML. Periksa URL login / kredensial. "
+            "Scan akan dangkal karena hanya menjangkau area publik.")
+    return False
 
 
 # ---------------- crawler ----------------
