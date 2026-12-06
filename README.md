@@ -89,12 +89,16 @@ Banyak SPA (React/Vue + Supabase) menyimpan semua data di `<ref>.supabase.co`, b
 2. Login lewat Supabase Auth (email + password) bila token belum diberikan.
 3. Menguji setiap tabel/view (dari skema OpenAPI dan `.from('...')` di JS) dengan tiga sesi: **tanpa login (anon key)**, **akun utama**, dan **akun kedua**:
    - tabel terbaca tanpa login (RLS mati / policy anon terlalu longgar),
-   - IDOR antar-akun (baris milik akun utama terbaca akun kedua lewat kolom pemilik seperti `user_id`),
+   - IDOR antar-akun: baris milik akun utama terbaca akun kedua. Kolom pemilik dikenali dari nama (`user_id`, `staf_id`, `kasir_id`, `created_by`, ...), ditebak agen AI dari nama kolom (isi data tidak dikirim), dan dicocokkan dengan UUID login **atau** id profil (mis. `staf.id` yang `auth_id`-nya = akun itu),
+   - satu akun melihat campuran baris miliknya dan milik pengguna lain (indikasi IDOR bila akun itu bukan admin),
+   - SQL injection di fungsi RPC (SQL dinamis): error-based, boolean, dan time-based (level Standar). Fungsi dipanggil lewat GET, yang di PostgREST berjalan dalam transaksi read-only,
    - kolom rahasia ikut terkirim ke klien (`password_hash`, `token`, dll.),
    - pendaftaran publik terbuka + autoconfirm, bucket storage yang bisa dilist tanpa login, GraphQL introspection, fungsi RPC terekspos,
    - kebocoran `service_role` / `sb_secret_` key di bundle frontend.
 
-Semua uji Supabase **hanya membaca** (GET, plus list objek storage). Tidak ada INSERT/UPDATE/DELETE dan fungsi RPC tidak dipanggil.
+Level **Aman** hanya membaca. Level **Standar** menambah uji tulis *no-op*: `PATCH` satu baris dengan nilai kolom yang **sama** (data tidak berubah; trigger seperti `updated_at` tetap bisa berjalan) untuk membuktikan akun lain/anon bisa mengubah data. Tidak ada INSERT/DELETE.
+
+Catatan SQLi pada SPA + Supabase: domain aplikasi hanya menyajikan file statis dan PostgREST memakai query berparameter, jadi SQLi klasik praktis tidak ada. Satu-satunya tempat realistis adalah fungsi RPC ber-SQL dinamis. Nol temuan SQLi pada aplikasi seperti ini bisa berarti memang aman; ringkasan cakupan di akhir log Pentest menunjukkan apa saja yang sudah diuji.
 
 > Untuk IDOR, pakai akun **non-admin** (mis. dua akun kasir berbeda). Admin memang boleh membaca semua data, jadi hasilnya tidak bermakna. StarAI memberi peringatan bila token akun kedua ternyata milik pengguna yang sama.
 

@@ -23,6 +23,11 @@ USER_B = _jwt({"sub": "bbbbbbbb-0000-0000-0000-000000000002", "role": "authentic
 ORDERS = [{"id": 1, "user_id": "aaaaaaaa-0000-0000-0000-000000000001", "total": 10},
           {"id": 2, "user_id": "bbbbbbbb-0000-0000-0000-000000000002", "total": 20}]
 STAF = [{"id": 1, "nama": "admin", "email": "a@x.id", "password_hash": "x"}]
+# pola aplikasi kasir: pemilik = id tabel staf (angka), bukan UUID login
+PROFIL = [{"id": 7, "auth_id": "aaaaaaaa-0000-0000-0000-000000000001", "nama": "ibin"},
+          {"id": 8, "auth_id": "bbbbbbbb-0000-0000-0000-000000000002", "nama": "gitan"}]
+TRANSAKSI = [{"id": 11, "staf_id": 7, "total": 5000}, {"id": 12, "staf_id": 8, "total": 9000}]
+PATCHES: list = []
 
 
 class FakeSupabase(BaseHTTPRequestHandler):
@@ -49,7 +54,25 @@ class FakeSupabase(BaseHTTPRequestHandler):
         if u.path == "/auth/v1/settings":
             return self._json(200, {"disable_signup": False, "external": {"email": True}, "mailer_autoconfirm": True})
         if u.path == "/rest/v1/":
-            return self._json(200, {"paths": {"/": {}, "/orders": {}, "/staf": {}, "/produk": {}, "/rpc/hapus_semua": {}}})
+            return self._json(200, {"paths": {"/": {}, "/orders": {}, "/staf": {}, "/produk": {}, "/profil_staf": {},
+                                              "/transaksi": {}, "/rpc/hapus_semua": {},
+                                              "/rpc/cari_produk": {"get": {"parameters": [
+                                                  {"in": "query", "name": "kata", "type": "string", "format": "text"}]}}}})
+        if u.path == "/rest/v1/rpc/cari_produk":    # SQL dinamis: input digabung ke string query
+            kata = q.get("kata", [""])[0]
+            if kata.count("'") % 2:
+                return self._json(400, {"code": "42601", "message": f"unterminated quoted string at or near \"'{kata}\""})
+            return self._json(200, [{"nama": "Kopi"}, {"nama": "Teh"}] if "OR '1'='1" in kata else [])
+        if u.path == "/rest/v1/profil_staf":
+            if who == "anon":
+                return self._json(200, [])
+            rows = [r for r in PROFIL if "auth_id" not in q or f"eq.{r['auth_id']}" == q["auth_id"][0]]
+            return self._json(200, rows, {"Content-Range": f"0-{len(rows) - 1}/{len(rows)}"})
+        if u.path == "/rest/v1/transaksi":         # RLS cuma 'sudah login' -> kasir lain membaca transaksi staf 7
+            if who == "anon":
+                return self._json(200, [])
+            rows = [r for r in TRANSAKSI if "staf_id" not in q or f"eq.{r['staf_id']}" == q["staf_id"][0]]
+            return self._json(200, rows, {"Content-Range": f"0-{len(rows) - 1}/{len(rows)}"})
         if u.path == "/rest/v1/staf":              # RLS mati: siapa pun termasuk anon membaca
             return self._json(200, STAF, {"Content-Range": f"0-0/{len(STAF)}"})
         if u.path == "/rest/v1/orders":            # RLS cuma cek 'sudah login' -> IDOR antar-akun
@@ -64,6 +87,16 @@ class FakeSupabase(BaseHTTPRequestHandler):
         if u.path == "/storage/v1/bucket":
             return self._json(200, [{"id": "bukti", "name": "bukti", "public": False}])
         return self._json(404, {"message": "not found"})
+
+    def do_PATCH(self):  # noqa: N802
+        n = int(self.headers.get("Content-Length", 0))
+        body = json.loads(self.rfile.read(n) or b"{}")
+        u = urlparse(self.path)
+        PATCHES.append((self._who(), u.path, body))
+        if u.path == "/rest/v1/transaksi" and self._who() != "anon":     # UPDATE tanpa cek pemilik
+            rid = int(parse_qs(u.query)["id"][0][3:])
+            return self._json(200, [{**r, **body} for r in TRANSAKSI if r["id"] == rid])
+        return self._json(200, [])                                     # RLS menyaring: 0 baris
 
     def do_POST(self):  # noqa: N802
         n = int(self.headers.get("Content-Length", 0))
@@ -106,6 +139,31 @@ def test_rls_idor_storage_signup(sb):
     assert any(r == "supabase-storage-anon-list" for r, _ in rules)
     assert any(r == "supabase-rpc-exposed" for r, _ in rules)
     assert not any(f.rule_id == "supabase-rls-anon-read" and f.param in ("orders", "produk") for f in out)
+
+
+def test_idor_numeric_owner_rpc_sqli_and_write(sb):
+    PATCHES.clear()
+    out = supabase.run(sb, [], USER_A, USER_B, lambda m: None, "standar")
+    by = {(f.rule_id, f.param) for f in out}
+    assert ("supabase-idor", "staf_id") in by                  # staf_id 7 (profil ibin) dibaca akun gitan
+    assert ("supabase-rpc-sqli", "kata") in by
+    sqli = next(f for f in out if f.rule_id == "supabase-rpc-sqli")
+    assert "42601" in sqli.evidence and "Boolean" in sqli.evidence
+    assert any(f.rule_id == "supabase-write-access" and "transaksi" in f.title for f in out)
+    for who, path, body in PATCHES:                            # uji tulis hanya memakai nilai yang sama
+        if path == "/rest/v1/transaksi":
+            assert body == {"staf_id": 7}
+
+
+def test_safe_level_no_writes_single_account_mixed_rows(sb):
+    PATCHES.clear()
+    out = supabase.run(sb, [], USER_A, "", lambda m: None, "aman")
+    assert not PATCHES
+    assert any(f.rule_id == "supabase-cross-user-read" and f.param == "staf_id" for f in out)
+
+
+def test_rpc_args_from_js():
+    assert supabase._rpc_args_js(['sb.rpc("cari", {kata: q, toko_id})'], "cari") == ["kata", "toko_id"]
 
 
 def test_same_account_twice_warns(sb):
